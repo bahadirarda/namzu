@@ -91,8 +91,18 @@ it('keeps the chip usable during a focus refresh and distinguishes partial permi
 	expect(card(granted)).toContain('are on for Namzu Computer Use')
 })
 
+it('says what to do with the row of a helper built here before, only when there is one', () => {
+	const row = /<output>If an older Namzu Computer Use row is already in the list, remove it first/
+	expect(card(missing)).not.toMatch(row)
+	expect(card({ ...missing, olderHelper: true })).toMatch(row)
+})
+
+it('names the macOS that screen control needs', () => {
+	expect(card({ status: 'unavailable', reason: 'system' })).toContain('needs macOS 14 or later')
+})
+
 it('keeps native file actions unavailable while the helper cannot be prepared', () => {
-	for (const reason of ['compiler', 'disabled', 'failed'] as const) {
+	for (const reason of ['compiler', 'disabled', 'system', 'failed'] as const) {
 		const html = card({ status: 'unavailable', reason })
 		expect(html).not.toContain('draggable')
 		expect(html).not.toContain('Show in Finder')

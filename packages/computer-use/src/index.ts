@@ -82,7 +82,7 @@ export type {
 	RunState,
 	ScreenSignal,
 } from './presence/index.js'
-export { A11Y_ENV, A11yError } from './a11y/index.js'
+export { A11Y_ENV, A11yError, MAC_HELPER_APP_ENV, MAC_HELPER_NAME } from './a11y/index.js'
 export {
 	createMacDictationHelper,
 	createMacScreenAreaReader,

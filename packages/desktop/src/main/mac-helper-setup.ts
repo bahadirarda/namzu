@@ -6,7 +6,12 @@ import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { MacHelperStatus } from '../shared/protocol.js'
 
 interface HelperHost {
-	read(): Promise<{ bundle: string; accessibility: boolean; screenCapture: boolean }>
+	read(): Promise<{
+		bundle: string
+		accessibility: boolean
+		screenCapture: boolean
+		olderHelper?: true
+	}>
 	icon(bundle: string): Promise<NativeImage>
 	open(url: string): Promise<void>
 	reveal(path: string): void
@@ -39,8 +44,11 @@ export class MacHelperSetup {
 	}
 
 	private async check(): Promise<MacHelperStatus> {
+		const system = process.getSystemVersion?.() ?? ''
+		// The app opens on an older macOS than its helper does (`LSMinimumSystemVersion` of both).
+		if (Number.parseInt(system) < 14) return { status: 'unavailable', reason: 'system' }
 		try {
-			const { bundle, accessibility, screenCapture } = await this.host.read()
+			const { bundle, accessibility, screenCapture, olderHelper } = await this.host.read()
 			const id = identity(bundle)
 			if (!id) throw new Error('Helper was moved.')
 			// Electron needs a nonempty image at the instant the native drag begins.
@@ -50,12 +58,13 @@ export class MacHelperSetup {
 					? this.prepared.icon
 					: await this.host.icon(bundle).catch(() => undefined)
 			this.prepared = { file: bundle, id, icon }
-			const name = macAccessibilityName(process.getSystemVersion?.() ?? '')
+			const name = macAccessibilityName(system)
 			return {
 				status: 'ready',
 				accessibility,
 				screenCapture,
 				...(name === 'Accessibility' ? {} : { accessibilityName: name }),
+				...(olderHelper ? { olderHelper } : {}),
 			}
 		} catch (error) {
 			this.prepared = undefined

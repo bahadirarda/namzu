@@ -80,6 +80,18 @@ describe.skipIf(!posix)('readLoginPath', () => {
 		expect(value).not.toContain('welcome banner')
 	})
 
+	it('tells the shell to leave out its own update check, and no command after it', async () => {
+		// What a shell framework does at its start: it asks about its update unless it is told not to.
+		const shell = fakeShell(`[ "$DISABLE_AUTO_UPDATE" = true ] || exit 1\n${LOGIN_SHELL}`)
+		const env = { SHELL: shell, PATH: '/usr/bin', DISABLE_AUTO_UPDATE: 'false' }
+		await startLoginPathRead({ env })
+		const command = withLoginPath({ PATH: '/usr/bin', DISABLE_AUTO_UPDATE: 'false' })
+		expect(command).toEqual({
+			PATH: '/usr/bin:/opt/shims:/home/me/.nvm/bin',
+			DISABLE_AUTO_UPDATE: 'false',
+		})
+	})
+
 	it('gives nothing, with one debug line, when the shell prints no markers', async () => {
 		const shell = fakeShell('echo nothing useful')
 		const debug = vi.fn()

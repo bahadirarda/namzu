@@ -56,7 +56,10 @@ export function ComposerQuestion({
 	count,
 	onAnswer,
 	onOpenThread,
+	peek = false,
 }: {
+	/** Drawn in a card opened from a sidebar row: it takes no keyboard, and Escape only leaves it. */
+	peek?: boolean | undefined
 	permission: PermissionView
 	/** Opens the thread that asks, beside the chat. */
 	onOpenThread?: ((sessionId: string, name: string) => void) | undefined
@@ -125,7 +128,7 @@ export function ComposerQuestion({
 		const typing =
 			(active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
 			active.value.trim().length > 0
-		if (typing) return
+		if (typing || peek) return
 		// A thread's question arrives on its own, while the person may be anywhere: it takes the
 		// keyboard only when nothing holds it, so a stray key never answers it.
 		if (asker?.detached && active && active !== document.body) return
@@ -205,6 +208,7 @@ export function ComposerQuestion({
 			rows.current[back]?.focus()
 			return
 		}
+		if (event.key === 'Escape' && peek) return
 		if (event.key === 'Escape') {
 			// Esc skips this card and leaves the reply running; the window's own Esc, which stops
 			// the reply, never sees it.
@@ -321,8 +325,8 @@ export function ComposerQuestion({
 						className="question-step question-close"
 						data-action="close"
 						aria-label="Close the question"
-						title="Close · Esc. The agent carries on without an answer."
-						aria-keyshortcuts="Escape"
+						title={`Close${peek ? '' : ' · Esc'}. The agent carries on without an answer.`}
+						aria-keyshortcuts={peek ? undefined : 'Escape'}
 						onClick={skip}
 					>
 						<XIcon aria-hidden="true" />
@@ -458,7 +462,7 @@ export function ComposerQuestion({
 							type="button"
 							className="question-skip"
 							data-action="skip"
-							title="Skip · Esc. The agent carries on without an answer."
+							title={`Skip${peek ? '' : ' · Esc'}. The agent carries on without an answer.`}
 							onClick={skip}
 						>
 							Skip

@@ -91,6 +91,8 @@ export interface RuntimeCommand {
 	extraEnv?: Readonly<Record<string, string>>
 	/** Applied last to the environment of each host start, whichever engine the launcher chose (the app's own tools on PATH). */
 	transformEnv?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
+	/** Waited for before each host start: what `transformEnv` reads is known then. */
+	ready?: Promise<void>
 	/** The app's own version, told to the host at initialize. Read from the app, never written here. */
 	clientVersion?: string
 	/** Capabilities added to the app's own at each `initialize`, read when the host starts. */
@@ -739,6 +741,10 @@ export class RuntimeClient extends EventEmitter {
 
 	async start(): Promise<void> {
 		if (this.child || this.closed) throw new Error('This connection cannot be started twice.')
+		if (this.command.ready) {
+			await this.command.ready
+			if (this.closed) throw new ExpectedRuntimeCloseError()
+		}
 		const launcher = this.command.launcher
 		if (!launcher) return this.startOn(this.command)
 		try {

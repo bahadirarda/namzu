@@ -6,6 +6,11 @@
 // new files and latest.yml / latest.json are uploaded, and deletes what is printed.
 //
 //   node prune-desktop-feed.mjs --assets <assets.json> --version <x.y.z> --image <namzu-local-computer-...tar.zst>
+//   node prune-desktop-feed.mjs --assets <assets.json> --version <x.y.z> --mac
+//
+// --mac names older Mac files only (Namzu-<version>-<arch>.zip and its blockmap), and only once this
+// version's zips of both processors and latest-mac.yml are on the feed. The Mac files are published
+// by a job of their own, after the Windows ones, so neither run removes the other's.
 //
 // <assets.json> is the output of `gh release view desktop-latest --json assets` (or a plain array of
 // names). One name to delete per line on stdout. Printing nothing is always safe.
@@ -78,6 +83,18 @@ export function pruneList(assets, version, image) {
 	return out
 }
 
+export function pruneMacList(assets, version) {
+	if (!VERSION.test(version ?? '')) throw new Error(`"${version}" is not a version`)
+	const names = namesOf(assets)
+	const has = new Set(names)
+	const current = ['arm64', 'x64'].every((arch) => has.has(`Namzu-${version}-${arch}.zip`))
+	if (!current || !has.has('latest-mac.yml')) return []
+	return names.filter((name) => {
+		const older = /^Namzu-(.+)-(?:arm64|x64)\.zip(?:\.blockmap)?$/.exec(name)?.[1]
+		return older !== undefined && VERSION.test(older) && compare(older, version) < 0
+	})
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const args = process.argv.slice(2)
 	const flag = (n) => {
@@ -87,7 +104,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 	try {
 		const file = flag('assets')
 		if (!file) throw new Error('--assets <json file> is required')
-		const names = pruneList(JSON.parse(readFileSync(file, 'utf8')), flag('version'), flag('image'))
+		const assets = JSON.parse(readFileSync(file, 'utf8'))
+		const names = args.includes('--mac')
+			? pruneMacList(assets, flag('version'))
+			: pruneList(assets, flag('version'), flag('image'))
 		if (names.length) process.stdout.write(`${names.join('\n')}\n`)
 	} catch (error) {
 		process.stderr.write(`prune-desktop-feed: ${error instanceof Error ? error.message : error}\n`)

@@ -196,6 +196,16 @@ function relativeInclude(include: string, root: string, sandboxed: boolean): str
 	return pattern.includes('/') ? pattern : `**/${pattern}`
 }
 
+/**
+ * The glob after a leading `!`. `/src` there names `src` at the top of the search, as in
+ * ripgrep, unless it is a path under the search root itself.
+ */
+function relativeExclude(glob: string, root: string, sandboxed: boolean): string {
+	return glob.startsWith('/') && !`${glob}/`.startsWith(`${root}/`)
+		? glob.replace(/^\/+/, '')
+		: relativeInclude(glob, root, sandboxed)
+}
+
 /** Entries returned when `head_limit` is not given. */
 export const DEFAULT_HEAD_LIMIT = 250
 
@@ -251,7 +261,7 @@ const inputSchema = z.object({
 	include: z
 		.string()
 		.optional()
-		.describe('Glob pattern to filter files (e.g. "*.ts", "**/*.{js,jsx}")'),
+		.describe('Glob to filter files: "*.ts", "{src,lib}/**", or "!**/dist/**" to leave out'),
 	case_sensitive: z.boolean().default(true).describe('Whether the search is case-sensitive'),
 	context_lines: z.coerce
 		.number()
@@ -329,13 +339,14 @@ const inputSchema = z.object({
 		.describe('Deprecated: use head_limit. Used as head_limit when head_limit is not given.'),
 })
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5 MB — skip binaries/large files
+/** What the in-process walk reads of a file, and a sandbox: the walk reads every file it meets. */
+const MAX_FILE_SIZE = 5 * 1024 * 1024
 /**
- * What the reader takes of a file that ripgrep already said holds a match. The in-process walk reads
- * every file it meets and keeps the small cap; ripgrep names only the files that matter, so a match
- * in a large log or a bundled script is found and shown (long lines are clipped as always).
+ * What the reader takes of a host file that was named, or that ripgrep already said holds a match:
+ * only the files that matter are read, so a match in a large log or a bundled script is found and
+ * shown (long lines are clipped as always).
  */
-const RIPGREP_MAX_FILE_SIZE = 64 * 1024 * 1024
+const LARGE_FILE_SIZE = 64 * 1024 * 1024
 const BINARY_CHECK_BYTES = 512
 
 function isBinaryContent(buffer: Buffer): boolean {
@@ -344,8 +355,7 @@ function isBinaryContent(buffer: Buffer): boolean {
 
 export const GrepTool = defineTool({
 	name: 'grep',
-	description:
-		'Searches file contents using a regular expression. By default returns the paths of matching files, newest first; output_mode "content" returns matching lines with file paths, line numbers and optional context lines, and "count" returns the number of matching lines per file. Set multiline for a pattern that spans lines and type (js, py, rust, ...) to search one kind of file. In content mode, before_context and after_context override symmetric context_lines; only_matching returns matched substrings without context. Content and count rows are ordered by file path. Results are paged: head_limit (default 250, 0 for none) and offset. A line over 500 characters is replaced by a notice. Searches hidden files unless include_hidden is false. Skips files that .gitignore and .ignore rules exclude unless include_ignored is set, and files the read rules of the session deny. Says when a result is limited or a search stopped early. Skips binary files, files over 5 MB, and symlinks. Choose the narrowest relevant directory. To find files by name, use glob.',
+	description: `Searches file contents using a regular expression. By default returns the paths of matching files, newest first; output_mode "content" returns matching lines with file paths, line numbers and optional context lines, and "count" returns the number of matching lines per file. Set multiline for a pattern that spans lines and type (js, py, rust, ...) to search one kind of file. Content and count rows are ordered by file path. Results are paged: head_limit (default 250, 0 for none) and offset. A line over 500 characters is replaced by a notice. Searches hidden files unless include_hidden is false. Skips files that .gitignore and .ignore rules exclude unless include_ignored is set, and files the read rules of the session deny. Says when a result is limited or a search stopped early. Skips symlinks, binary files and files over ${LARGE_FILE_SIZE / 1024 / 1024} MB (${MAX_FILE_SIZE / 1024 / 1024} MB in a sandbox, or in folders without ripgrep), and says which were too large. Choose the narrowest relevant directory. To find files by name, use glob.`,
 	inputSchema,
 	category: 'analysis',
 	// Declared so a path outside the turn's roots can be reviewed before the
@@ -406,7 +416,22 @@ export const GrepTool = defineTool({
 		if (!sandbox && (await missingSearchRoot(root))) {
 			return { success: false, output: '', error: `search path does not exist: ${lexicalRoot}` }
 		}
-		const filePattern = relativeInclude(input.include ?? '**/*', lexicalRoot, sandbox !== undefined)
+		// A leading `!` leaves files out, as in ripgrep: every file is listed and those are passed over.
+		const negated = input.include?.startsWith('!') ? input.include.slice(1) : undefined
+		const filePattern = relativeInclude(
+			negated === undefined ? (input.include ?? '**/*') : '**/*',
+			lexicalRoot,
+			sandbox !== undefined,
+		)
+		const excluded =
+			negated === undefined
+				? undefined
+				: (await import('./search-extras.js')).excludedBy(
+						relativeExclude(negated.replace(/\/+$/, ''), lexicalRoot, sandbox !== undefined),
+						negated.endsWith('/'),
+					)
+		const underRoot = (path: string): string =>
+			sandbox ? relativePosix(root, path) : relative(root, path).split(sep).join('/')
 		const walkSandbox = sandbox?.walkFiles?.bind(sandbox)
 		if (sandbox && !walkSandbox) {
 			return {
@@ -450,13 +475,14 @@ export const GrepTool = defineTool({
 		}
 		let rgBinary: string | undefined
 		let entries: AsyncIterable<SandboxFileEntry>
+		const namedFile = !sandbox && !(await isSearchDirectory(root))
 		if (walkSandbox) {
 			entries = walkSandbox(root, options)
 		} else {
 			const lookup = bundledRipgrep()
 			if (!lookup.found) {
 				if (!lookup.disabled) fallbackNotice = ripgrepFallbackNotice(lookup.reason)
-			} else if (await isSearchDirectory(root)) rgBinary = lookup.path
+			} else if (!namedFile) rgBinary = lookup.path
 			entries =
 				rgBinary === undefined
 					? localWalk()
@@ -490,6 +516,8 @@ export const GrepTool = defineTool({
 		const contentFiles: { relPath: string; lines: string[] }[] = []
 		const matchedFiles: { relPath: string; host?: string; count: number }[] = []
 		const sample = searchSample()
+		// What only some searches do is loaded by the first that does it; see `search-extras.ts`.
+		const spans = multiline || input.only_matching ? await import('./search-extras.js') : undefined
 		let totalMatches = 0
 		let filesSearched = 0
 		let filesMatched = 0
@@ -501,6 +529,20 @@ export const GrepTool = defineTool({
 		let legacyEntryLimit = false
 		let fileLimit = false
 		let ignoredMatch = false
+		const oversized: string[] = []
+		// Set when the path given is itself a file that was not read, and why.
+		let rootUnread: 'size' | 'binary' | undefined
+		const sizeCap = (): number =>
+			!sandbox && (namedFile || rgBinary !== undefined) ? LARGE_FILE_SIZE : MAX_FILE_SIZE
+		const displayName = (filePath: string): string =>
+			sandbox
+				? relativePosix(sandbox.rootDir, filePath)
+				: (walked?.displayName(filePath) ??
+					hostDisplayPath(context.workingDirectory, join(lexicalRoot, relative(root, filePath))))
+		const tooLarge = (filePath: string): void => {
+			oversized.push(displayName(filePath))
+			if (filePath === root) rootUnread = 'size'
+		}
 		// A file list is ordered newest first and content and count rows by path,
 		// so the walk cannot stop at the first page: it reads a generous multiple
 		// of it, then sorts and pages.
@@ -519,25 +561,34 @@ export const GrepTool = defineTool({
 				const filePath = sandbox
 					? resolveWithinPosix(root, entry.path)
 					: (walked?.within(entry.path) ?? resolveWithin(root, entry.path))
+				// What the caller left out is never read, so it counts toward neither the limit nor the total.
+				if (fileType && !matchesType(entry.path, fileType)) continue
+				if (excluded?.(underRoot(filePath))) continue
 				if (filesSearched >= MAX_FILES_SEARCHED) {
 					fileLimit = true
 					break
 				}
 				filesSearched++
-				if (fileType && !matchesType(entry.path, fileType)) continue
-				if (entry.size > MAX_FILE_SIZE) continue
+				// Before the size: a file the read rules deny is not named either.
 				if (isReadDenied(context, filePath, sandbox?.rootDir)) continue
+				const readCap = sizeCap()
+				if (entry.size > readCap) {
+					tooLarge(filePath)
+					continue
+				}
 
 				let content: string
 				let contained: string | undefined
-				const readCap = rgBinary !== undefined ? RIPGREP_MAX_FILE_SIZE : MAX_FILE_SIZE
 				try {
 					let buffer: Buffer
 					if (localReader) {
 						const read = await localReader.read(filePath, readCap)
 						contained = read.contained
 						// Over the cap by the size on the open handle: skipped, not unreadable.
-						if (read.buffer === 'too-large') continue
+						if (read.buffer === 'too-large') {
+							tooLarge(filePath)
+							continue
+						}
 						// Gone since the walk listed it: as if the walk had not listed it.
 						if (read.buffer === 'gone') {
 							filesSearched--
@@ -551,17 +602,24 @@ export const GrepTool = defineTool({
 									? readBoundedChunks(
 											(offset, length) =>
 												sandbox.readFile(filePath, { offset, length, signal: signal }),
-											MAX_FILE_SIZE,
+											readCap,
 											signal,
 										)
 									: resolveWithinReal(root, filePath).then((path) => {
 											contained = path
-											return readBoundedFile(path, MAX_FILE_SIZE, signal)
+											return readBoundedFile(path, readCap, signal)
 										}),
 							signal,
 						)
 					signal?.throwIfAborted()
-					if (buffer.length > readCap || isBinaryContent(buffer)) continue
+					if (buffer.length > readCap) {
+						tooLarge(filePath)
+						continue
+					}
+					if (isBinaryContent(buffer)) {
+						if (filePath === root) rootUnread = 'binary'
+						continue
+					}
 					content = buffer.toString('utf-8')
 				} catch (error) {
 					if (signal?.aborted) throw error
@@ -571,14 +629,11 @@ export const GrepTool = defineTool({
 
 				const lines = content.split('\n')
 				let fileMatches = 0
-				const relPath = sandbox
-					? relativePosix(sandbox.rootDir, filePath)
-					: (walked?.displayName(filePath) ??
-						hostDisplayPath(context.workingDirectory, join(lexicalRoot, relative(root, filePath))))
+				const relPath = displayName(filePath)
 
 				results = []
-				if (mode === 'content' && input.only_matching) {
-					for (const fragment of matchingFragments(content, regex, multiline)) {
+				if (mode === 'content' && input.only_matching && spans) {
+					for (const fragment of spans.matchingFragments(content, regex, multiline)) {
 						signal?.throwIfAborted()
 						if (fileMatches++ === 0) filesMatched++
 						totalMatches++
@@ -598,7 +653,8 @@ export const GrepTool = defineTool({
 				}
 
 				// Each hit is the first and last line (0-based) a match covers.
-				const hits = multiline ? multilineHits(content, regex) : lineHits(lines, regex, context)
+				const hits =
+					multiline && spans ? spans.multilineHits(content, regex) : lineHits(lines, regex, context)
 				// Count mode reports matching lines, so a line covered twice counts once.
 				const countedLines = new Set<number>()
 				for (const [first, last] of hits) {
@@ -657,15 +713,19 @@ export const GrepTool = defineTool({
 			}
 			// Nothing found: say so when the rules that skip files are what hid a match.
 			if (rgBinary !== undefined && totalMatches === 0 && !search.includeIgnored && offset === 0) {
+				// A match in a file the search would not read anyway was not hidden by an ignore rule.
+				const { searchable } = await import('./search-extras.js')
 				ignoredMatch = await findsWhenIgnoredToo(
 					ripgrepMatchingFiles(
 						{ ...search, includeIgnored: true },
 						{ binary: rgBinary, root, signal },
 					),
 					signal,
-					(entry) =>
+					async (entry) =>
 						!(fileType && !matchesType(entry.path, fileType)) &&
-						!isReadDenied(context, entry.path, undefined),
+						!excluded?.(underRoot(entry.path)) &&
+						!isReadDenied(context, entry.path, undefined) &&
+						(await searchable(entry.path, LARGE_FILE_SIZE, BINARY_CHECK_BYTES)),
 				)
 			}
 		} catch (error) {
@@ -720,12 +780,12 @@ export const GrepTool = defineTool({
 
 		let body: string
 		let summary: string | undefined
-		if (page.length === 0) {
+		if (page.length === 0 && rootUnread === undefined) {
 			body = ''
 			summary =
 				offset > 0 && total > 0
 					? 'No entries at this offset.'
-					: stoppedEarly || failure !== undefined || unreadableFiles > 0
+					: stoppedEarly || failure !== undefined || unreadableFiles > 0 || oversized.length > 0
 						? `No matches found in the files searched for pattern "${input.pattern}"`
 						: `No matches found for pattern "${input.pattern}"`
 			if ((endState?.ignoredDirectories ?? 0) > 0 && offset === 0) {
@@ -735,8 +795,13 @@ export const GrepTool = defineTool({
 			}
 			// An empty result a line break in the pattern forced is not evidence that
 			// the text is absent, so the pattern is named rather than left to read so.
-			const breakHint = totalMatches === 0 ? lineBreakHint(input.pattern, multiline) : undefined
+			const breakHint =
+				totalMatches === 0
+					? (await import('./search-extras.js')).lineBreakHint(input.pattern, multiline)
+					: undefined
 			if (breakHint !== undefined) summary = `${summary}\n${breakHint}`
+		} else if (page.length === 0) {
+			body = ''
 		} else if (mode === 'files_with_matches') {
 			body = `Found ${page.length} ${page.length === 1 ? 'file' : 'files'}${paging ? ` (${paging})` : ''}\n${page.join('\n')}`
 		} else if (mode === 'count') {
@@ -760,6 +825,10 @@ export const GrepTool = defineTool({
 						`(${plural(unreadableFiles, 'file')} could not be read and ${unreadableFiles === 1 ? 'was' : 'were'} skipped.)`,
 					]
 				: []),
+			...(oversized.length > 0
+				? [(await import('./search-extras.js')).oversizedNotice(oversized, sizeCap())]
+				: []),
+			...(rootUnread === 'binary' ? ['(Not searched: it is a binary file.)'] : []),
 			...(failure ? [`[Search incomplete: ${failure}]`] : []),
 			...(fallbackNotice ? [fallbackNotice] : []),
 			...(rgOutputCapped ? [RIPGREP_CAPPED_NOTICE] : []),
@@ -814,54 +883,6 @@ function byPath(a: string, b: string): number {
 }
 
 /**
- * Whether a pattern is written to match a line break: one in the pattern
- * itself, or an escape that names one, `\n` and `\r` among them. A pattern
- * like that cannot be found inside a single line, and every line is tested on
- * its own while `multiline` is off.
- */
-function patternNeedsLineBreak(pattern: string): boolean {
-	for (let index = 0; index < pattern.length; index += 1) {
-		const char = pattern[index]
-		if (char === '\n' || char === '\r' || char === '\u2028' || char === '\u2029') return true
-		if (char === '[' && pattern[index + 1] === '^') {
-			// A negated class such as `[^\n]` excludes a line break; it does not ask for one.
-			index = skipNegatedClass(pattern, index + 2)
-			continue
-		}
-		if (char !== '\\') continue
-		const next = pattern[index + 1]
-		// An escaped backslash and the `n` after it are a literal `\n` in the
-		// text being searched, so the two are stepped over together.
-		if (next === '\\') {
-			index += 1
-			continue
-		}
-		if (next === 'n' || next === 'r') return true
-		if (next === 'u' && ['2028', '2029'].includes(pattern.slice(index + 2, index + 6))) return true
-	}
-	return false
-}
-
-/** The index of the `]` that closes a negated class whose body starts at `from`, or the end of the pattern. */
-function skipNegatedClass(pattern: string, from: number): number {
-	for (let index = from; index < pattern.length; index += 1) {
-		if (pattern[index] === '\\') index += 1
-		else if (pattern[index] === ']') return index
-	}
-	return pattern.length
-}
-
-/**
- * A sentence for the emptiest of evidence: a pattern that needs a line break,
- * searched one line at a time, can only come back with nothing. Naming the
- * pattern and the flag that changes that is worth more than "no matches".
- */
-function lineBreakHint(pattern: string, multiline: boolean): string | undefined {
-	if (multiline || !patternNeedsLineBreak(pattern)) return undefined
-	return `The pattern ${JSON.stringify(pattern)} contains a line break, and multiline is off: each line is tested on its own, so a match that spans lines cannot be found. Pass multiline: true to search across lines.`
-}
-
-/**
  * Newest modification first; ties by path. A file that cannot be stat'ed, and
  * every file in a sandbox (which reports no modification time), sorts as
  * oldest, so a sandbox listing is in path order.
@@ -898,53 +919,4 @@ function lineHits(
 		if (regex.test(lines[i] ?? '')) hits.push([i, i])
 	}
 	return hits
-}
-
-/** One hit per match over the whole text, from the line it starts on to the line it ends on. */
-function multilineHits(content: string, regex: RegExp): [number, number][] {
-	const hits: [number, number][] = []
-	const starts = [0]
-	for (let i = content.indexOf('\n'); i !== -1; i = content.indexOf('\n', i + 1)) starts.push(i + 1)
-	const lineOf = (offset: number): number => {
-		let lo = 0
-		let hi = starts.length - 1
-		while (lo < hi) {
-			const mid = (lo + hi + 1) >> 1
-			if ((starts[mid] ?? 0) <= offset) lo = mid
-			else hi = mid - 1
-		}
-		return lo
-	}
-	regex.lastIndex = 0
-	for (let m = regex.exec(content); m !== null; m = regex.exec(content)) {
-		const text = m[0]
-		if (text.length === 0) regex.lastIndex++
-		// A match that ends on a newline covers the lines before it, not the next one.
-		const end = m.index + text.length - (text.endsWith('\n') ? 1 : 0)
-		hits.push([lineOf(m.index), lineOf(Math.max(m.index, end))])
-	}
-	return hits
-}
-
-/** Lazy fragments: a dense file never allocates every match before paging. */
-function* matchingFragments(content: string, regex: RegExp, multiline: boolean) {
-	const subjects = multiline ? [content] : content.split('\n')
-	let line = 1
-	for (const subject of subjects) {
-		regex.lastIndex = 0
-		let previous = 0
-		for (let match = regex.exec(subject); match !== null; match = regex.exec(subject)) {
-			if (multiline) {
-				for (let i = previous; i < match.index; i++) if (subject[i] === '\n') line++
-				previous = match.index
-			}
-			if (match[0].length === 0) {
-				regex.lastIndex++
-				continue
-			}
-			// Keep a multiline substring on one output row, never forge path rows.
-			yield { line, text: match[0].replace(/\n/g, '\\n') }
-		}
-		if (!multiline) line++
-	}
 }

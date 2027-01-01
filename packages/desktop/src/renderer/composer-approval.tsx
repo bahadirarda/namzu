@@ -284,7 +284,13 @@ export function ComposerApproval({
 	threadsToo,
 	onOpenThread,
 	onRespond,
+	peek = false,
 }: {
+	/**
+	 * Drawn in a card opened from a sidebar row: the yes for this once and the no, nothing that
+	 * lasts longer, and no keys of its own, since Escape there only leaves the card.
+	 */
+	peek?: boolean | undefined
 	permission: PermissionView
 	palNames?: ReadonlyMap<string, string> | undefined
 	/** Names of Pals that are reading their inbox right now. */
@@ -335,7 +341,9 @@ export function ComposerApproval({
 	// would go unseen.
 	const [wrap, setWrap] = useState(true)
 	const [expanded, setExpanded] = useState(false)
-	const [editing, setEditing] = useCardDraft(permission.id, 'editing', false)
+	const [noteOpen, setEditing] = useCardDraft(permission.id, 'editing', false)
+	// A card in the sidebar keeps its two answers: a note left open waits for the conversation's own.
+	const editing = noteOpen && !peek
 	const [note, setNote] = useCardDraft(permission.id, 'note', '')
 	const moreButton = useRef<HTMLButtonElement>(null)
 	const choseEdit = useRef(false)
@@ -444,7 +452,7 @@ export function ComposerApproval({
 		const typing =
 			(active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
 			active.value.trim().length > 0
-		if (typing || !takeFocus) return
+		if (typing || !takeFocus || peek) return
 		// A thread's card arrives on its own, while the person may be anywhere: it takes the
 		// keyboard only when nothing holds it, so a stray Enter never answers it.
 		if (asker?.detached && active && active !== document.body) return
@@ -461,7 +469,7 @@ export function ComposerApproval({
 				active.focus({ preventScroll: true })
 			}
 		}
-	}, [risky, takeFocus, asker?.detached])
+	}, [risky, takeFocus, asker?.detached, peek])
 	useEffect(() => {
 		// A note opened on an earlier showing of this card does not take the keyboard by itself.
 		if (editing) {
@@ -476,7 +484,7 @@ export function ComposerApproval({
 
 	const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		// A menu draws in a portal but its events still bubble here; its own keys are its own.
-		if (!event.currentTarget.contains(event.target as Node)) return
+		if (peek || !event.currentTarget.contains(event.target as Node)) return
 		if (editing) {
 			if (event.key === 'Escape') {
 				event.preventDefault()
@@ -713,7 +721,7 @@ export function ComposerApproval({
 						</span>
 					) : null}
 					{count > 1 && <span className="approval-count">1 of {count}</span>}
-					<span className="approval-head-more">{moreMenu}</span>
+					{!peek && <span className="approval-head-more">{moreMenu}</span>}
 				</header>
 				{asker && (
 					<p className="approval-note approval-script approval-asker">
@@ -769,7 +777,7 @@ export function ComposerApproval({
 						<span>{flag}</span>
 					</p>
 				))}
-				{folderOffer && (
+				{folderOffer && !peek && (
 					<p className="approval-note approval-script approval-folder">
 						<span title={folderOffer.path}>
 							“Allow once” covers this time only. Or give the project the folder{' '}
@@ -905,7 +913,7 @@ export function ComposerApproval({
 							: appAccessNote(appAccess.apps, appAccess.look)}
 					</p>
 				)}
-				{permission.alwaysAllow && (
+				{permission.alwaysAllow && !peek && (
 					<p className="approval-note">
 						{alwaysAllowNote(permission.alwaysAllow.apps, permission.alwaysAllow.browser)}
 					</p>
@@ -913,7 +921,7 @@ export function ComposerApproval({
 				{model.site && (
 					<p className="approval-note">
 						Allow once covers this page until it changes.
-						{permission.alwaysSites ? ' Always allow can be taken back in Settings.' : ''}
+						{permission.alwaysSites && !peek ? ' Always allow can be taken back in Settings.' : ''}
 					</p>
 				)}
 				{permission.sharesScreen && (
@@ -1019,16 +1027,18 @@ export function ComposerApproval({
 									type="button"
 									className="approval-button"
 									data-tone="reject"
-									title={rejectTip}
-									aria-keyshortcuts="Escape"
+									title={peek ? undefined : rejectTip}
+									aria-keyshortcuts={peek ? undefined : 'Escape'}
 									onClick={reject}
 								>
 									{model.workflow ? 'Don’t start' : 'Deny'}
-									<span className="approval-key" aria-hidden="true">
-										Esc
-									</span>
+									{!peek && (
+										<span className="approval-key" aria-hidden="true">
+											Esc
+										</span>
+									)}
 								</button>
-								{offer ? (
+								{peek ? null : offer ? (
 									<div className="approval-split" data-tone="lasting">
 										<button
 											type="button"
@@ -1109,7 +1119,7 @@ export function ComposerApproval({
 										</button>
 									)
 								)}
-								{permission.alwaysAllow && (
+								{permission.alwaysAllow && !peek && (
 									<button
 										type="button"
 										className="approval-button"
@@ -1124,7 +1134,7 @@ export function ComposerApproval({
 										Always allow
 									</button>
 								)}
-								{permission.alwaysSites && (
+								{permission.alwaysSites && !peek && (
 									<button
 										type="button"
 										className="approval-button"
@@ -1168,8 +1178,8 @@ export function ComposerApproval({
 									data-tone="accept"
 									data-held={guarding || undefined}
 									aria-disabled={guarding || undefined}
-									title={acceptTip}
-									aria-keyshortcuts="Control+Enter"
+									title={peek ? undefined : acceptTip}
+									aria-keyshortcuts={peek ? undefined : 'Control+Enter'}
 									onClick={accept}
 								>
 									{model.workflow
@@ -1185,9 +1195,11 @@ export function ComposerApproval({
 													? 'Allow for this conversation'
 													: 'Allow this app'
 												: allowWord}
-									<span className="approval-key" aria-hidden="true">
-										{macKeys ? '⌘↵' : acceptShortcut}
-									</span>
+									{!peek && (
+										<span className="approval-key" aria-hidden="true">
+											{macKeys ? '⌘↵' : acceptShortcut}
+										</span>
+									)}
 								</button>
 							</div>
 						</>

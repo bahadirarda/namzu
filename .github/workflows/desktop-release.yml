@@ -1,7 +1,12 @@
-# Builds the Windows installer for Namzu Desktop and publishes it to the rolling GitHub release
-# `desktop-latest`, which is the update feed baked into every installed app
+# Builds the Windows installer and the Mac app for Namzu Desktop and publishes them to the rolling
+# GitHub release `desktop-latest`, which is the update feed baked into every installed app
 # (packages/desktop/electron-builder.yml). Started by hand, from main only. It is a packaging job
-# only: it runs none of ci.yml's or release.yml's gates.
+# only: it runs none of ci.yml's or release.yml's gates. The Mac jobs are at the end and are told
+# apart there; what follows here is the Windows release.
+#
+# One run at a time: a second dispatch waits for this one, its Mac part included. Once `publish` is
+# green the Windows release is complete, so a run whose Mac jobs are still open may be cancelled to let
+# the next release start; the Mac files then stay at the version before.
 #
 # A dispatch with dry_run set builds everything, uploads the installer as a seven-day artifact and
 # stops before `publish`. A dry run may start from any branch; a publish only from main. The first dispatch of a new image should be a dry run: download the
@@ -760,3 +765,265 @@ jobs:
           done
           echo "$archive, named by this release's manifest, cannot be downloaded from $FEED_TAG." >&2
           exit 1
+
+  # The Mac app, beside the Windows one. These jobs wait for nothing of Windows and no Windows job
+  # waits for them, so a Mac failure leaves the Windows release as it was. Each processor is built on
+  # a runner of its own kind (a Mac package needs swiftc, and its document runtime is checked by
+  # running it). With none of the signing secrets the package is ad hoc: it is built and tried here
+  # and never published. With all of them it is signed with the Developer ID certificate, notarised
+  # and stapled; with only some the job fails (packages/desktop/scripts/package-mac.mjs).
+  #
+  # The secrets are ENVIRONMENT secrets of `desktop-mac-release`, never repository secrets, and that
+  # environment's deployment branch rule allows only main. The `ref == main` conditions in this file are
+  # not a boundary: a branch can change its own copy of the workflow, so only the environment keeps the
+  # certificate from such a branch. A dry run from another branch names `desktop-mac-trial` instead,
+  # which GitHub makes on first use without any secret, so it builds ad hoc. Never give that one a secret.
+  #   MAC_CSC_LINK           the Developer ID Application certificate and key, a .p12, base64
+  #   MAC_CSC_KEY_PASSWORD   the password of that .p12
+  #   APPLE_TEAM_ID          the ten-character team id
+  #   APPLE_API_KEY_BASE64   an App Store Connect API key (.p8), base64, for the notary
+  #   APPLE_API_KEY_ID       its key id
+  #   APPLE_API_ISSUER       the issuer id
+  mac-package:
+    name: Mac package (${{ matrix.arch }})
+    if: ${{ github.ref == 'refs/heads/main' || inputs.dry_run }}
+    runs-on: ${{ matrix.runner }}
+    environment: ${{ github.ref == 'refs/heads/main' && 'desktop-mac-release' || 'desktop-mac-trial' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    outputs:
+      mode: ${{ steps.pack.outputs.mode }}
+    env:
+      VERSION: ${{ inputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Version matches the input
+        run: |
+          actual="$(node -p "require('./packages/desktop/package.json').version")"
+          if [ "$actual" != "$VERSION" ]; then
+            echo "packages/desktop/package.json is $actual but the dispatch asked for $VERSION." >&2
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # A Mac runner has little memory; Node's default limit is too small for the CLI bundle build.
+      - run: pnpm -r build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/namzu-runtime-cache
+          key: runtime-cache-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/runtime/pins.json', 'scripts/runtime/wheels.json', 'packages/desktop/scripts/stage-toolchain.mjs') }}
+
+      - name: Stage the Mac app
+        env:
+          NAMZU_RUNTIME_CACHE: ${{ runner.temp }}/namzu-runtime-cache
+        run: node packages/desktop/scripts/stage-installer.mjs "$RUNNER_TEMP/stage" --target "darwin-$ARCH"
+
+      # The release's package, then one numbered a patch higher that the smoke updates it to: signed the
+      # same, because an update must be, but only the zip and never sent to the notary. electron-builder is
+      # the one pnpm-lock.yaml pins: nothing is downloaded unpinned where the certificate is.
+      - name: Pack the Mac app and the version the smoke updates it to
+        id: pack
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          stage="$RUNNER_TEMP/stage"
+          node packages/desktop/scripts/package-mac.mjs "$stage" --arch "$ARCH"
+          mkdir -p release next
+          cp "$stage/out/Namzu-$VERSION-$ARCH.dmg" "$stage/out/Namzu-$VERSION-$ARCH.zip" \
+            "$stage/out/Namzu-$VERSION-$ARCH.zip.blockmap" release/
+          cp "$stage/out/latest-mac.yml" "release/latest-mac-$ARCH.yml"
+          rm -rf "$stage/out"
+          after="$(node -p "const [a, b, c] = process.env.VERSION.split('.').map(Number); [a, b, c + 1].join('.')")"
+          node packages/desktop/scripts/package-mac.mjs "$stage" --arch "$ARCH" --version "$after" --update-only
+          cp "$stage/out/Namzu-$after-$ARCH.zip" "$stage/out/latest-mac.yml" next/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-release-${{ matrix.arch }}
+          path: release
+          retention-days: ${{ inputs.dry_run && 7 || 1 }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-next-${{ matrix.arch }}
+          path: next
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+  # Installed from the disk image on a clean Mac, started, updated to the higher number from a feed
+  # on the machine and started again (packages/desktop/scripts/install-smoke-mac.mjs).
+  mac-smoke:
+    name: Install, start and update the Mac app (${{ matrix.arch }})
+    needs: [mac-package]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            packages/desktop/scripts
+            scripts/runtime
+          sparse-checkout-cone-mode: true
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-release-${{ matrix.arch }}
+          path: release
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-next-${{ matrix.arch }}
+          path: next
+
+      - name: Install, start and update the app
+        run: |
+          node packages/desktop/scripts/install-smoke-mac.mjs --dmg release/*.dmg \
+            --update-feed next --out "$RUNNER_TEMP/smoke"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mac-smoke-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/smoke/result.json
+            ${{ runner.temp }}/smoke/desktop.ndjson
+            ${{ runner.temp }}/smoke/ShipIt_stderr.log
+            ${{ runner.temp }}/smoke/service.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  # After the Windows release, into the same feed release and the same versioned release. Signed
+  # builds only, and each file is checked again before it is uploaded.
+  publish-mac:
+    name: Publish the Mac app
+    needs: [stage, publish, mac-package, mac-smoke]
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' && needs.mac-package.outputs.mode == 'signed' }}
+    runs-on: macos-15
+    # For APPLE_TEAM_ID, which the check of the signature compares with.
+    environment: desktop-mac-release
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.stage.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mac-release-*
+          merge-multiple: true
+          path: mac
+
+      # Repository code runs here, so the write token is not in its environment.
+      - name: The Mac files are signed, notarised and stapled
+        env:
+          GH_TOKEN: ''
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node packages/desktop/scripts/verify-mac-release.mjs mac
+
+      - name: One feed file for both processors
+        env:
+          GH_TOKEN: ''
+        run: |
+          node packages/desktop/scripts/merge-mac-feed.mjs mac/latest-mac.yml mac/latest-mac-arm64.yml mac/latest-mac-x64.yml
+          for arch in arm64 x64; do
+            sum="$(openssl dgst -sha512 -binary "mac/Namzu-$VERSION-$arch.zip" | base64)"
+            grep -Fq "sha512: $sum" mac/latest-mac.yml || { echo "latest-mac.yml does not name Namzu-$VERSION-$arch.zip as it is." >&2; exit 1; }
+          done
+
+      # Bytes the feed already names are never replaced; a re-run that finds them the same carries on.
+      - name: This Mac version is not on the feed with other bytes
+        run: |
+          if gh release view "$FEED_TAG" --json assets --jq '.assets[].name' | grep -Fxq latest-mac.yml; then
+            mkdir -p onfeed
+            gh release download "$FEED_TAG" --pattern latest-mac.yml --dir onfeed --clobber
+            if grep -Fxq "version: $VERSION" onfeed/latest-mac.yml \
+              && [ "$(grep sha512 onfeed/latest-mac.yml | sort)" != "$(grep sha512 mac/latest-mac.yml | sort)" ]; then
+              echo "$VERSION is already on $FEED_TAG with other bytes; bump the version instead." >&2
+              exit 1
+            fi
+          fi
+
+      - name: Upload the Mac zips, then their feed file
+        run: |
+          for arch in arm64 x64; do
+            gh release upload "$FEED_TAG" --clobber "mac/Namzu-$VERSION-$arch.zip" "mac/Namzu-$VERSION-$arch.zip.blockmap"
+          done
+          gh release upload "$FEED_TAG" --clobber mac/latest-mac.yml
+
+      - name: Add the disk images to the versioned release
+        run: |
+          (cd mac && shasum -a 256 "Namzu-$VERSION-arm64.dmg" "Namzu-$VERSION-x64.dmg" > SHA256SUMS-mac)
+          gh release upload "desktop-v$VERSION" --clobber "mac/Namzu-$VERSION-arm64.dmg" "mac/Namzu-$VERSION-x64.dmg" mac/SHA256SUMS-mac
+
+      # The notes were written for the setup file alone. A re-run finds the lines there and adds none.
+      - name: Read the release's notes
+        run: gh release view "desktop-v$VERSION" --json body --jq .body > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Say which disk image is for which Mac
+        env:
+          GH_TOKEN: ''
+        run: node packages/desktop/scripts/mac-release-notes.mjs "$RUNNER_TEMP/release-notes.md" --version "$VERSION"
+
+      - name: Save the notes
+        run: gh release edit "desktop-v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+
+      - name: Remove older Mac files from the feed
+        run: |
+          gh release view "$FEED_TAG" --json assets > "$RUNNER_TEMP/feed-assets.json"
+          node .github/scripts/prune-desktop-feed.mjs --assets "$RUNNER_TEMP/feed-assets.json" --version "$VERSION" --mac > "$RUNNER_TEMP/feed-prune.txt"
+          while read -r old; do
+            echo "Removing $old"
+            gh release delete-asset "$FEED_TAG" "$old" --yes
+          done < "$RUNNER_TEMP/feed-prune.txt"

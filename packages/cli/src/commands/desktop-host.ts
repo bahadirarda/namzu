@@ -13,6 +13,7 @@ import {
 	EDIT_COMPACTION_STRATEGY,
 	type HostedSearchSource,
 	type MessageId,
+	type MessageNotice,
 	type PalComputerInput,
 	type ReasoningEffort,
 	type ReplacedUserMessage,
@@ -1043,6 +1044,7 @@ function historyRow(
 		citations?: Citation[]
 		command?: true
 		pasted?: { start: number; end: number }[]
+		notice?: MessageNotice
 	},
 	whole = false,
 ) {
@@ -1075,6 +1077,7 @@ function historyRow(
 			...(message.citations ? { citations: message.citations } : {}),
 			...(message.command ? { command: true as const } : {}),
 			...(message.pasted ? { pasted: message.pasted } : {}),
+			...(message.notice ? { notice: message.notice } : {}),
 		},
 	}
 }
@@ -2239,6 +2242,7 @@ export function createDesktopHostExtensions(
 			citations?: Citation[]
 			command?: true
 			pasted?: { start: number; end: number }[]
+			notice?: MessageNotice
 		}>((message) => {
 			if (message.role === 'assistant') {
 				if (!ownedPal) {
@@ -2335,6 +2339,7 @@ export function createDesktopHostExtensions(
 							...(message.pasted?.length
 								? { pasted: message.pasted.map(({ start, end }) => ({ start, end })) }
 								: {}),
+							...(message.notice ? { notice: message.notice } : {}),
 							role: message.role,
 							content: message.content,
 							...(messageTime(message.id, message.role)

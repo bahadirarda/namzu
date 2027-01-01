@@ -1,8 +1,16 @@
-import type { ConversationView, ProjectGitView, ProjectView } from '../shared/protocol.js'
+import type {
+	ConversationView,
+	MessageNotice,
+	ProjectGitView,
+	ProjectView,
+} from '../shared/protocol.js'
 import { shellLine } from '../shared/shell-record.js'
+import { prNewsLine } from './pr-news.js'
 
 /** How long the pointer rests on a row before its card opens. */
 export const HOVER_CARD_DELAY_MS = 450
+/** How long a card the pointer can enter stays after the pointer leaves, to get from row to card. */
+export const HOVER_CARD_CLOSE_MS = 200
 
 /** "just now", "5 min ago", "2 h ago", "Yesterday" or "3 d ago": the same words in the row and the card. */
 export function relativeAge(updatedAt: string, now: number): string {
@@ -44,13 +52,18 @@ const ENGINE_NAMES = {
 
 /** The last message with words in it, one short line; the person's own lines lead with "You:". */
 export function lastMessagePreview(
-	messages: readonly { role: 'user' | 'assistant'; text: string }[] | undefined,
+	messages:
+		| readonly { role: 'user' | 'assistant'; text: string; notice?: MessageNotice }[]
+		| undefined,
 	limit = 120,
 ): string | undefined {
 	for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
 		const message = messages?.[index]
 		const text = message && shellLine(message.text).replace(/\s+/g, ' ').trim()
 		if (!message || !text) continue
+		// What the watch wrote is not the person's: its news is named, as in the transcript.
+		if (message.role === 'user' && message.notice?.kind === 'pull-request')
+			return prNewsLine(message.notice)
 		const line = message.role === 'user' ? `You: ${text}` : text
 		const letters = [...line]
 		return letters.length > limit ? `${letters.slice(0, limit).join('').trimEnd()}…` : line
@@ -62,7 +75,7 @@ export function hoverCardModel(input: {
 	conversation: ConversationView
 	project: ProjectView
 	git?: ProjectGitView | null
-	messages?: readonly { role: 'user' | 'assistant'; text: string }[]
+	messages?: readonly { role: 'user' | 'assistant'; text: string; notice?: MessageNotice }[]
 	now: number
 }): HoverCardModel {
 	const { conversation, project, git, now } = input
@@ -91,6 +104,8 @@ export function hoverCardModel(input: {
 }
 
 export interface HoverIntent {
+	/** The pointer or the focus left a card it can be in: an open one closes after a short wait. */
+	leave(): void
 	/** The pointer arrived; opens after the delay unless cancelled first. */
 	enter(): void
 	/** Closes the card now, or stops it from opening. */
@@ -110,8 +125,26 @@ export function createHoverIntent(options: {
 	let timer: unknown
 	let pending = false
 	let open = false
+	/** A close that waits, for a card the pointer may be on its way into. */
+	let closing: unknown
+	const stay = () => {
+		if (closing !== undefined) clear(closing)
+		closing = undefined
+	}
+	const cancel = () => {
+		stay()
+		if (pending) {
+			clear(timer)
+			pending = false
+		}
+		if (open) {
+			open = false
+			options.onClose()
+		}
+	}
 	return {
 		enter() {
+			stay()
 			if (pending || open) return
 			pending = true
 			timer = set(() => {
@@ -120,16 +153,15 @@ export function createHoverIntent(options: {
 				options.onOpen()
 			}, options.delay ?? HOVER_CARD_DELAY_MS)
 		},
-		cancel() {
-			if (pending) {
-				clear(timer)
-				pending = false
-			}
-			if (open) {
-				open = false
-				options.onClose()
-			}
+		leave() {
+			if (!open) return cancel()
+			stay()
+			closing = set(() => {
+				closing = undefined
+				cancel()
+			}, HOVER_CARD_CLOSE_MS)
 		},
+		cancel,
 	}
 }
 

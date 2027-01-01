@@ -555,7 +555,8 @@ export class IterationOrchestrator {
 				}
 			}
 		}
-		await ask('turn_end', {})
+		// Passed on while the hooks still run, so a reader can say that one of them does.
+		yield* yieldingPendingWhile(this.ctx, ask('turn_end', {}))
 		yield* this.ctx.drainPending()
 		if (this.ctx.parentSessionId !== undefined) {
 			await ask('subagent_stop', {

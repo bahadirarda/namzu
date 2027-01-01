@@ -16,6 +16,7 @@ import { VERSION } from '../../version.js'
 import { admitToolFacts } from '../admit-facts.js'
 import { defineTool } from '../defineTool.js'
 import { clip } from './classifier-input.js'
+import { OFFICE_EXTENSIONS } from './read-office.js'
 import { fileNameFor, kindOf, looksLikeHtml, saveBinary, sizeText } from './web-save.js'
 
 /**
@@ -259,7 +260,10 @@ async function saveDownload(
 			: kind.label === 'image'
 				? 'The read tool shows it as a picture.'
 				: kind.label === 'office'
-					? 'Extract its text with a shell command, or open it with the read tool if that cannot be done.'
+					? (OFFICE_EXTENSIONS as readonly string[]).includes(`.${kind.ext}`)
+						? 'Read it with the read tool.'
+						: // Old Word and PowerPoint files, which `read` refuses.
+							'Extract or convert it with a shell command.'
 					: 'Inspect it with a shell command.'
 	return {
 		success: true,

@@ -16,7 +16,11 @@ function setup() {
 	const bundle = join(root, 'Namzu Computer Use.app')
 	mkdirSync(bundle)
 	const image = { isEmpty: () => false } as NativeImage
-	const read = vi.fn(async () => ({ bundle, accessibility: true, screenCapture: false }))
+	const read = vi.fn<ConstructorParameters<typeof MacHelperSetup>[0]['read']>(async () => ({
+		bundle,
+		accessibility: true,
+		screenCapture: false,
+	}))
 	const icon = vi.fn(async () => image)
 	const open = vi.fn(async (_url: string) => {})
 	const reveal = vi.fn()
@@ -118,4 +122,33 @@ it.each([
 	await expect(api.act('drag', drag)).rejects.toThrow('Check')
 	expect(drag).not.toHaveBeenCalled()
 	await expect(api.permissions()).resolves.toMatchObject({ status: 'ready' })
+})
+
+it.each([
+	['13.7.8', false],
+	['14.0', true],
+	['27.1', true],
+])('starts no helper on a macOS it cannot run on (%s)', async (version, starts) => {
+	const { api, read } = setup()
+	vi.stubGlobal('process', { ...process, getSystemVersion: () => version })
+	try {
+		const status = await api.permissions()
+		if (starts) expect(status.status).toBe('ready')
+		else expect(status).toEqual({ status: 'unavailable', reason: 'system' })
+		expect(read).toHaveBeenCalledTimes(starts ? 1 : 0)
+	} finally {
+		vi.unstubAllGlobals()
+	}
+})
+
+it('passes on that a helper built here before may hold the permission', async () => {
+	const { api, read, bundle } = setup()
+	read.mockResolvedValueOnce({
+		bundle,
+		accessibility: false,
+		screenCapture: true,
+		olderHelper: true,
+	})
+	await expect(api.permissions()).resolves.toMatchObject({ olderHelper: true })
+	await expect(api.permissions()).resolves.not.toHaveProperty('olderHelper')
 })

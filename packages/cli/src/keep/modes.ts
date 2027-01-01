@@ -32,6 +32,9 @@ export class ModeTracker {
 	private insert = false
 	private region = false
 	private progress = false
+	/** A status told to the terminal (OSC 7501), and iTerm2's own (OSC 21337). */
+	private status = false
+	private tabStatus = false
 	private readonly colors = new Set<number>()
 
 	/** Whether the program is on the alternate screen. */
@@ -97,6 +100,10 @@ export class ModeTracker {
 
 	private operatingSystem(code: number, text: string): void {
 		if (code === 9 && text.startsWith('4;')) this.progress = !text.startsWith('4;0')
+		// The question `?` sets nothing; a clear of one record leaves the others.
+		else if (code === 7501 && text.startsWith('state='))
+			this.status = text === 'state=clear' ? false : this.status || !text.startsWith('state=clear')
+		else if (code === 21337) this.tabStatus = !text.startsWith('status=;')
 		else if (code >= 10 && code <= 12 && text !== '?') this.colors.add(code)
 		else if (code >= 110 && code <= 112) this.colors.delete(code - 100)
 	}
@@ -112,6 +119,8 @@ export class ModeTracker {
 		this.insert = false
 		this.region = false
 		this.progress = false
+		this.status = false
+		this.tabStatus = false
 	}
 
 	/** The sequences that undo everything switched on; the tracker then holds a fresh terminal. */
@@ -134,6 +143,8 @@ export class ModeTracker {
 		if (this.region) out += '\u001b7\u001b[r\u001b8'
 		for (const color of this.colors) out += `\u001b]1${color}\u0007`
 		if (this.progress) out += '\u001b]9;4;0\u0007'
+		if (this.status) out += '\u001b]7501;state=clear\u001b\\'
+		if (this.tabStatus) out += '\u001b]21337;status=;indicator=;status-color=;detail=\u0007'
 		this.reset()
 		this.carry = ''
 		return out

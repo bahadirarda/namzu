@@ -117,6 +117,8 @@ export function updateFailureClass(error: unknown): { kind: UpdateFailureClass; 
 	if (text === 'ERR_UPDATER_HTTP' || status !== undefined)
 		return { kind: 'http', ...(status === undefined ? {} : { status }) }
 	const message = error instanceof Error ? error.message : ''
+	// macOS gives no code of its own for an app that is still on its disk image.
+	if (/read-only volume/i.test(message)) return { kind: 'access' }
 	if (
 		text === 'ERR_UPDATER_NETWORK' ||
 		text === 'ERR_UPDATER_NO_BODY' ||
@@ -283,6 +285,10 @@ export const prepareFailed =
 export const installerLeftOldFiles =
 	'Your current version is unchanged. If it fails again, restart Windows first.'
 
+/** The same on a Mac. */
+export const macInstallerLeftOldFiles =
+	'Your current version is unchanged. If it fails again, restart your Mac first.'
+
 /**
  * Shown when the versioned layout had a switch that did not happen and nothing says who held it
  * (the attempt came from an older version of the app): the reason is the old version, not a locked
@@ -355,6 +361,8 @@ export interface UpdateControllerOptions {
 	 * unusable hand-over never turns into a visible installer (Restart then only starts the app again).
 	 */
 	layout?: boolean
+	/** Which system this is, for the words about it. */
+	platform?: NodeJS.Platform
 	/** Takes back an unpacked version the feed withdrew, so that no later start switches to it. */
 	revoke?: (version: string) => Promise<void>
 	/** Read lazily so a test can move the guard; the real value is `handoverGuardMs`. */
@@ -454,7 +462,13 @@ export class UpdateController {
 			this.current = {
 				status: 'ready',
 				version: failed.to,
-				error: failed.message ?? (options.layout ? layoutSwitchNotDone : installerLeftOldFiles),
+				error:
+					failed.message ??
+					(options.layout
+						? layoutSwitchNotDone
+						: options.platform === 'darwin'
+							? macInstallerLeftOldFiles
+							: installerLeftOldFiles),
 				...(failed.closable ? { closable: true } : {}),
 			}
 			this.noteFailure(this.current)

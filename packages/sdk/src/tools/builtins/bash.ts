@@ -82,7 +82,6 @@ import { interactiveGitNote } from './git-interactive.js'
 import { jsonStringEscapes } from './json-string-hint.js'
 import { CD_ELSEWHERE_NOTICE, DROPPED_CD_NOTICE, usesCd, withoutCdToCurrent } from './leading-cd.js'
 import { bundledToolDirectories } from './ripgrep.js'
-import { broadSearchNote } from './search-root-note.js'
 import { modelShellText } from './shell-model-text.js'
 import { creditShellReads } from './shell-read-credit.js'
 import { cappedSignIn, cappedSignInRefusal } from './sleep-guard.js'
@@ -292,7 +291,7 @@ const inputSchema = z.object({
 		.min(1)
 		.optional()
 		.describe(
-			'Folder to run this call in, for this call only: absolute, or relative to the session folder. One outside the session folders asks like a `cd` does. Use it instead of `cd`.',
+			'Folder to run this call in, for this call only: absolute, or relative to the session folder. For git, or outside the session folders, it asks like `cd`. Use it instead of `cd`.',
 		),
 	run_in_background: z
 		.boolean()
@@ -304,7 +303,7 @@ const inputSchema = z.object({
 		.boolean()
 		.optional()
 		.describe(
-			'Run this one command on the host, outside the sandbox. Only for a command that cannot work inside a sandbox (it needs the network, a path the sandbox does not mount, a host tool). The user is asked to approve it every time, whatever else is approved (plan and strict modes refuse it); with nobody to ask it is refused. Never set it to get around a permission refusal, and never with run_in_background.',
+			'Run this one command on the host, outside the sandbox. Only for a command that cannot work inside a sandbox (it needs the network, a path the sandbox does not mount, a host tool). The user is asked every time, whatever else is approved (plan and strict refuse it; bypass mode runs it unasked); with nobody to ask it is refused. Never set it to get around a permission refusal, and never with run_in_background.',
 		),
 })
 
@@ -1013,17 +1012,17 @@ export const HELD_OUTPUT_GRACE_MS = EXIT_OUTPUT_DRAIN_MS
 // path in its own spelling, and turning that back into a Windows one is not done), so the
 // description does not promise it there: each call starts in the session folder.
 const CWD_CARRIED =
-	'The working directory persists between calls, but shell state does not. Keep it by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks, and never `cd` to the folder you are in. A `cd <folder> &&` before git, a write or a build makes the call need approval.'
+	'The working directory persists between calls, shell state does not. Keep it with absolute paths, `workdir` or a folder flag (`git -C <absolute path>`, `--filter`), not `cd`; use `cd` only when the user asks, and never `cd` to the folder you are in. A `cd <folder> &&` before git, a write or a build makes the call need approval.'
 
 const CWD_NOT_CARRIED =
-	"Each call starts in the session's working directory, so a `cd` lasts only within its own call, and shell state does not persist. Keep your working directory by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks. A `cd <folder> &&` before git, a write or a build makes the call need approval."
+	"Each call starts in the session's working directory, so a `cd` lasts only within its own call, and shell state does not persist. Keep it with absolute paths, `workdir` or a folder flag (`git -C <absolute path>`, `--filter`), not `cd`; use `cd` only when the user asks. A `cd <folder> &&` before git, a write or a build makes the call need approval."
 
 const WAIT_POSIX = 'use monitor with an until-loop (`until <check>; do sleep 2; done`)'
 const WAIT_CMD =
 	'use monitor with a command that checks it and exits when it holds (cmd has no `until` or `sleep`)'
 
 const bashDescription = (cwd: string, wait: string = WAIT_POSIX): string =>
-	`Runs a command line in the execution shell named in the system context and returns its output, stderr merged in order. ${cwd} read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. Fill in \`description\` on every call of this tool only. Do not wait with a long foreground sleep; to wait for a condition, ${wait}. Write a script with the \`write\` tool, then run it as its own command: Namzu cannot read a line doing both, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+	`Runs a command line in the execution shell named in the system context and returns its output, stderr merged in order. ${cwd} Prefer read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. Fill in \`description\` on every call of this tool only. Do not wait with a long foreground sleep; to wait for a condition, ${wait}. Write a script with the \`write\` tool, then run it as its own command: Namzu cannot read a line doing both, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BASH_DESCRIPTION = bashDescription(CWD_CARRIED)
 
@@ -1585,7 +1584,7 @@ const BashToolBase = defineTool({
 				commandNotFoundHint(result.exitCode, mergedOutput(result.stdout, result.stderr)) ?? '',
 				bareRepositoryHint(mergedOutput(result.stdout, result.stderr)) ?? '',
 				interactiveGitNote(input.command) ?? '',
-				broadSearchNote(input.command) ?? '',
+				(await broadSearch(input.command)) ?? '',
 			]
 				.filter(Boolean)
 				.join('\n\n')
@@ -1818,6 +1817,8 @@ const BashToolBase = defineTool({
 						timedOut || backgroundedBy === undefined
 							? movedToBackgroundMessage(backgroundedJobId, input.timeout)
 							: handedOffMessage(backgroundedJobId, backgroundedBy),
+						// Still searching, so said now: no later result of this call will.
+						(await broadSearch(input.command)) ?? '',
 					]
 						.filter(Boolean)
 						.join('\n\n'),
@@ -1872,7 +1873,7 @@ const BashToolBase = defineTool({
 							[
 								formatShellOutput(stdout, stderr, stdoutBytes, stderrBytes) || '(no output)',
 								interactiveGitNote(input.command) ?? '',
-								broadSearchNote(input.command) ?? '',
+								(await broadSearch(input.command)) ?? '',
 							]
 								.filter(Boolean)
 								.join('\n\n'),
@@ -1949,7 +1950,7 @@ const BashToolBase = defineTool({
 				commandNotFoundHint(exitCode, mergedOutput(failure.stdout, failure.stderr)) ?? '',
 				bareRepositoryHint(mergedOutput(failure.stdout, failure.stderr)) ?? '',
 				interactiveGitNote(input.command) ?? '',
-				broadSearchNote(input.command) ?? '',
+				(await broadSearch(input.command)) ?? '',
 			]
 				.filter(Boolean)
 				.join('\n\n')
@@ -2078,6 +2079,14 @@ export function formatShellOutput(
 	]
 		.filter(Boolean)
 		.join('\n')
+}
+
+/** The note on a search from the top of a disk; its reading of the line is loaded by the first command. */
+async function broadSearch(command: string): Promise<string | undefined> {
+	// The command has run: a file that no longer loads (the package was replaced under an open
+	// session) costs the note, never the command's result.
+	const loaded = await import('./search-root-note.js').catch(() => undefined)
+	return loaded?.broadSearchNote(command)
 }
 
 /** Everything the command printed, for the hints that look for a phrase in it. */

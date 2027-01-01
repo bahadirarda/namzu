@@ -481,7 +481,8 @@ export async function launchTui(
 	const stopKeptRedraw = kept?.onViewers((viewers) => {
 		if (viewers.count === 0) loadedWorkspaces?.closeViewers()
 		const { attached } = viewers
-		if (attached === undefined) return
+		// Another terminal may be looking now, and is asked whether it reads a status.
+		if (attached === undefined) return viewers.joined ? status?.ask() : undefined
 		const redrawAll = async () => {
 			await instance.waitUntilRenderFlush()
 			kept.printing(attached)
@@ -497,6 +498,7 @@ export async function launchTui(
 			// Before the mark: a frame that waits its turn would come after it.
 			paint?.drawn()
 			kept.drawn(attached)
+			status?.ask()
 		}
 		// The holder has already resized the terminal; printing waits until this process knows.
 		if (process.stdout.columns === viewers.cols && process.stdout.rows === viewers.rows)
@@ -512,6 +514,17 @@ export async function launchTui(
 		void firstFrameDrawn()
 			.then(() => import('./system-motion.js'))
 			.then((system) => system.followSystemMotion(ctx.tui?.reducedMotion))
+			.catch(() => {})
+	// The terminal is told whether Namzu works, waits or is done (see `program-status.ts`).
+	let status: import('./program-status.js').ProgramStatus | undefined
+	if (atTerminal)
+		void firstFrameDrawn()
+			.then(() => import('./program-status.js'))
+			.then(({ programStatus }) => {
+				if (terminalGivenBack) return
+				status = programStatus
+				status.start({ stdin: inputStream, write: toTerminal, env: process.env, isTTY: true })
+			})
 			.catch(() => {})
 	// The wheel is asked of the terminal once Ink holds the alternate screen. If
 	// the process dies without the normal teardown, the exit hook still hands the
@@ -566,6 +579,7 @@ export async function launchTui(
 					inputStream,
 					createSuspend({
 						leave: () => {
+							status?.suspended(true)
 							rawBeforeSuspend = rawInput.isRaw
 							// The keyboard flags belong to the screen Ink pushed them on: the alternate one
 							// in fullscreen, the main one otherwise.
@@ -589,6 +603,7 @@ export async function launchTui(
 						enter: () => {
 							// Continued in the background, this stops the process again until `fg`.
 							if (rawBeforeSuspend) setRaw(true)
+							status?.suspended(false)
 							if (takeScreenBack) {
 								toTerminal(
 									`${fullscreen ? '\u001b[?1049h' : ''}${
@@ -641,6 +656,7 @@ export async function launchTui(
 			}
 		}
 		stopSizeWatch?.()
+		status?.stop()
 		stopSuspendKey?.()
 		removePersonShellSnapshot()
 		stopEnterSplit()

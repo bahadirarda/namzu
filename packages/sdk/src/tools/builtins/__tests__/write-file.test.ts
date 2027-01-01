@@ -47,7 +47,7 @@ describe('WriteFileTool — the published contract', () => {
 			properties: {
 				path: {
 					type: 'string',
-					description: 'Relative path to the file to write. Must not be empty.',
+					description: 'Path to the file to write (absolute or relative). Must not be empty.',
 				},
 				content: {
 					type: 'string',

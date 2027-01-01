@@ -35,7 +35,7 @@ import {
 	isMacNoticeSound,
 	wavOf,
 } from '../shared/notification-sound.js'
-import { type OsState, meteredLine, trayName } from '../shared/os-state.js'
+import { type OsState, meteredLine, trayHelp, trayName } from '../shared/os-state.js'
 import type { DesktopApi, MacHelperStatus, ProjectView } from '../shared/protocol.js'
 import {
 	type CatalogueEntry,
@@ -996,7 +996,8 @@ function SectionRows(props: SectionProps) {
 					heading: 'Privacy controls',
 					hideHeading: true,
 					card: false,
-					before: <PrivacySection {...props} />,
+					// There is no recorder on a Mac.
+					before: props.os?.platform === 'darwin' ? null : <PrivacySection {...props} />,
 				},
 			])
 		case 'plugins':
@@ -2005,6 +2006,7 @@ export function SystemRows({ settings, os }: Pick<SectionProps, 'settings' | 'os
 				<CatalogueRow
 					id="system-tray"
 					label={trayName(os.platform)}
+					description={trayHelp(os.platform)}
 					below={
 						os.tray.problem && saved?.systemTray ? <RowLine>{os.tray.problem}</RowLine> : undefined
 					}

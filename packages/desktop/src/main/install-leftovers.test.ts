@@ -112,6 +112,11 @@ describe('installer log', () => {
 			installerRolledBack('x\ninstaller 0.8.30: rolled back: the previous copy is in place again'),
 		).toBe(true)
 		expect(installerRolledBack('installer 0.8.30: the new copy is complete')).toBe(false)
+		expect(installerRolledBack('ShipIt[1:2] Installation error: Error Domain=x')).toBe(true)
+		expect(installerRolledBack('ShipIt[1:2] Too many attempts to install, aborting update')).toBe(
+			true,
+		)
+		expect(installerRolledBack('ShipIt[1:2] Installation completed successfully')).toBe(false)
 		expect(installerRolledBack(undefined)).toBe(false)
 	})
 })

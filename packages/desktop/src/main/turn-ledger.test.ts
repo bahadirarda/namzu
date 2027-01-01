@@ -191,6 +191,17 @@ describe('the turn ledger', () => {
 		expect(ledger.editQueued('uncertain', 'replacement')).toBe(false)
 	})
 
+	it('drops the watch’s mark from a waiting message the person rewrites', () => {
+		const ledger = new TurnLedger()
+		const notice = { kind: 'pull-request', news: ['Checks failed'] }
+		ledger.enqueue({ ...message('news'), watched: true, notice })
+		expect(ledger.editQueued('news', 'news')).toBe(true)
+		expect(ledger.queue[0]?.notice).toEqual(notice)
+		ledger.editQueued('news', 'Leave that check alone')
+		expect(ledger.queue[0]?.notice).toBeUndefined()
+		expect(ledger.queue[0]?.watched).toBeUndefined()
+	})
+
 	it('starts a held message only once the person resumes it, under the mode chosen then', () => {
 		const ledger = new TurnLedger()
 		ledger.restore([message('kept'), { ...message('gone'), lost: ['notes.txt'] }])

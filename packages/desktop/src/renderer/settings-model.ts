@@ -242,6 +242,9 @@ export function entryIsDrawn(id: string, facts: DrawnFacts): boolean {
 			return facts.os !== null && facts.os !== undefined
 		case 'pause-on-metered':
 			return facts.os?.metered !== undefined
+		// The recorder exists on Windows; the page keeps its row on Linux with a note that says so.
+		case 'screen-recording':
+			return facts.os?.platform !== 'darwin'
 		case 'engine-delivery':
 		case 'keep-engine':
 			return facts.canFetchEngines

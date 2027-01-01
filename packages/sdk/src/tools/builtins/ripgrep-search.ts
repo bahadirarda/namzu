@@ -230,12 +230,12 @@ const IGNORED_LOOKAHEAD = 1000
 export async function findsWhenIgnoredToo(
 	entries: AsyncIterable<SandboxFileEntry>,
 	signal: AbortSignal,
-	wanted: (entry: SandboxFileEntry) => boolean,
+	wanted: (entry: SandboxFileEntry) => boolean | Promise<boolean>,
 ): Promise<boolean> {
 	let seen = 0
 	try {
 		for await (const entry of entries) {
-			if (wanted(entry)) return true
+			if (await wanted(entry)) return true
 			if (++seen >= IGNORED_LOOKAHEAD) break
 		}
 	} catch (error) {

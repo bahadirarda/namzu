@@ -367,6 +367,7 @@ import type {
 	LiveWithdrawResult,
 	LocatedFile,
 	McpServersView,
+	MessageNotice,
 	ModelCatalogueView,
 	PalChanges,
 	PalComputerInput,
@@ -11102,6 +11103,7 @@ export class Operator {
 		sessionId: string,
 		message: string,
 		pasted: { start: number; end: number }[],
+		notice: MessageNotice,
 	): Promise<void> {
 		const session = this.session(sessionId)
 		const last = session.lastSendOptions
@@ -11117,7 +11119,7 @@ export class Operator {
 				pasted,
 			},
 			undefined,
-			true,
+			notice,
 		)
 	}
 	/** One press on the branch's pull request. The window names what it showed; the host checks it. */
@@ -15727,8 +15729,8 @@ export class Operator {
 		prompt: string,
 		options?: DesktopSendOptions,
 		point?: LiveScreenPoint,
-		/** The pull request watch sends this one, not the person. */
-		watched?: true,
+		/** The pull request watch sends this one, not the person, from this news. */
+		watched?: MessageNotice,
 	): void | Promise<void> {
 		const session = this.session(sessionId)
 		// While the reply's own move is made it is still that reply: what is sent waits behind it.
@@ -15861,7 +15863,10 @@ export class Operator {
 				throw new ExpectedHostAnswer('This conversation can’t be rewound here.')
 		}
 		const captured = this.capturedMessage(session, prompt, files, pasted, options)
-		if (watched) captured.watched = true
+		if (watched) {
+			captured.watched = true
+			captured.notice = watched
+		}
 		if (session.running || settling || carrying) {
 			if (this.waitingMessages?.readOnly && !session.computerSession)
 				throw new ExpectedHostAnswer(WAITING_LIST_READ_ONLY)
@@ -18043,7 +18048,7 @@ export class Operator {
 		item: PendingMessage,
 		point?: LiveScreenPoint,
 	): Promise<void> {
-		const { prompt, files, options, pasted, repeatFailed, wake, command, watched } = item
+		const { prompt, files, options, pasted, repeatFailed, wake, command, watched, notice } = item
 		if (!wake && options) session.lastSendOptions = options
 		session.replyOptions = options
 		session.replyRoute = wake || point ? undefined : (item.route ?? this.chosenRoute(session))
@@ -18110,6 +18115,7 @@ export class Operator {
 			...(repeatFailed ? { repeatFailed } : {}),
 			...(command && prompt.startsWith('/') ? { command: true as const } : {}),
 			...(pasted?.length ? { pasted } : {}),
+			...(notice ? { notice } : {}),
 			messageId,
 			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
 		})
@@ -18327,6 +18333,7 @@ export class Operator {
 							...(material.length && session.client.supportsPromptPasted()
 								? { pasted: material }
 								: {}),
+							...(notice && !repeatFailed ? { notice } : {}),
 							// An edit of a waiting row may have made it ordinary text.
 							...(command && prompt.startsWith('/') && session.client.supportsPromptCommands()
 								? { command: authored }

@@ -68,16 +68,27 @@ export const NAMZU_CHILD_WORKING_DOCTRINE: string = workingRules(
 )
 
 /**
+ * The dedicated-tools rule cut to the reader's tools: a comparison about a tool it lacks is
+ * left out, and the whole rule only where there is no shell or nothing left to compare.
+ */
+export function fitFileToolRules(doctrine: string, offered: (name: string) => boolean): string {
+	const rule = CODING_AGENT_DEDICATED_TOOLS_RULE
+	const pairs = rule.slice(rule.indexOf('(') + 1, rule.lastIndexOf(')'))
+	const kept = pairs.split(', ').filter((pair) => offered(pair.split('`')[1] ?? ''))
+	const fitted =
+		offered('bash') && kept.length > 0 ? `${rule.replace(pairs, kept.join(', '))}\n` : ''
+	return doctrine.replace(`${rule}\n`, () => fitted)
+}
+
+/**
  * The rules for a read-only child (explore, plan). The section for work that changes code is
  * dropped: such a child cannot change anything, and its own prompt says what to do when the
- * task needs a change. The one rule in it that still applies, the dedicated tools over shell
- * equivalents, stays under its own heading.
+ * task needs a change. The rules on tools are in the common sections, without the comparisons
+ * about the two tools that write.
  */
-export const NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE: string = workingRules(
-	...COMMON,
-	`### Using tools\n${CODING_AGENT_DEDICATED_TOOLS_RULE}`,
-	SECTIONS.git,
-	CHILD_REPORT_SECTION,
+export const NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE: string = fitFileToolRules(
+	workingRules(...COMMON, SECTIONS.git, CHILD_REPORT_SECTION),
+	(name) => name !== 'edit' && name !== 'write',
 )
 
 /**

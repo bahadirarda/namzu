@@ -21,6 +21,7 @@ import {
 	installerLeftOldFiles,
 	layoutApplyFailed,
 	layoutSwitchNotDone,
+	macInstallerLeftOldFiles,
 	prepareFailed,
 	restartNoticeMs,
 	uiBlockers,
@@ -79,6 +80,7 @@ function build(
 		quit?: () => void
 		currentVersion?: string
 		layout?: boolean
+		platform?: NodeJS.Platform
 		rolledBack?: string
 		revoke?: (version: string) => Promise<void>
 		workUnderWay?: () => readonly string[]
@@ -107,6 +109,7 @@ function build(
 		...(overrides.endHandover ? { endHandover: overrides.endHandover } : {}),
 		...(overrides.quit ? { quit: overrides.quit } : {}),
 		...(overrides.layout ? { layout: true } : {}),
+		...(overrides.platform ? { platform: overrides.platform } : {}),
 		...(overrides.rolledBack ? { rolledBack: overrides.rolledBack } : {}),
 		...(overrides.revoke ? { revoke: overrides.revoke } : {}),
 		...(overrides.workUnderWay ? { workUnderWay: overrides.workUnderWay } : {}),
@@ -821,6 +824,12 @@ describe('the hand-over to the installer', () => {
 			error: installerLeftOldFiles,
 		})
 		expect(records).toEqual(['update_failed'])
+	})
+
+	it('does not tell a Mac to restart Windows', () => {
+		const { controller } = build({ platform: 'darwin', failedAttempt: { to: '2.0.0' } })
+		expect(controller.state).toMatchObject({ error: macInstallerLeftOldFiles })
+		expect(macInstallerLeftOldFiles).not.toContain('Windows')
 	})
 
 	it('says the old version was running, not a locked file, for a layout switch that did not happen', () => {
@@ -1662,6 +1671,13 @@ describe('the class of an update failure', () => {
 		[coded('ERR_UPDATER_SIZE_MISMATCH'), 'verify', undefined],
 		[coded('ERR_UPDATER_NO_FEED'), 'no-feed', undefined],
 		[coded('ERR_UPDATER_CHANNEL_FILE_NOT_FOUND', { statusCode: 404 }), 'no-feed', 404],
+		[
+			new Error(
+				'Cannot update while running on a read-only volume: The application is on a read-only volume.',
+			),
+			'access',
+			undefined,
+		],
 		[new Error('something else'), 'other', undefined],
 		[undefined, 'other', undefined],
 	])('names %#', (error, kind, status) => {

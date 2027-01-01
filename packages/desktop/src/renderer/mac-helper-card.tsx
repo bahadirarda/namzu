@@ -50,9 +50,13 @@ const grants = [
 const dragHelp =
 	'Choose a permission marked Needed. Drag Namzu Computer Use into the list in System Settings and turn it on.'
 
+const olderHelp =
+	'If an older Namzu Computer Use row is already in the list, remove it first with the minus button, then add this one.'
+
 const unavailable = {
 	compiler: 'Install the Xcode Command Line Tools to build Namzu Computer Use, then check again.',
 	disabled: 'Namzu Computer Use is disabled on this Mac. Enable it before checking again.',
+	system: 'Namzu Computer Use needs macOS 14 or later.',
 	failed: 'Namzu couldn’t prepare the helper. Check again from your Mac’s desktop.',
 }
 
@@ -119,7 +123,7 @@ export function MacHelperView({
 			? unavailable[status.reason]
 			: allowed
 				? `${accessibility} and Screen Recording are on for Namzu Computer Use.`
-				: undefined
+				: status.olderHelper && olderHelp
 	return (
 		<section className="mac-helper" data-placement={placement} aria-labelledby={label}>
 			<div className="mac-helper-head">

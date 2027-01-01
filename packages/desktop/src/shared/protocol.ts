@@ -939,6 +939,12 @@ export interface ForkPrompt {
 
 export type ForkedConversation = ConversationView & { composerText?: string }
 
+/** What a message was written from, when a watch wrote it and not the person. */
+export interface MessageNotice {
+	kind: string
+	news: readonly string[]
+}
+
 export interface ChatMessage {
 	/** First host observation or durable journal time; absent when timing is unknown. */
 	time?: { at: number; source: 'host' | 'journal' }
@@ -974,6 +980,8 @@ export interface ChatMessage {
 	command?: true
 	/** The stretches of `text` that were pasted rather than typed, so asking it again says so too. */
 	pasted?: { start: number; end: number }[]
+	/** The watch wrote this one: it is drawn as one line of its news, not as the person's words. */
+	notice?: MessageNotice
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
 	/** Only the start of a very long saved message is held; the rest is read when asked for. */
@@ -1668,6 +1676,8 @@ export type DesktopEvent = (
 			command?: true
 			/** The pasted stretches of `prompt`. */
 			pasted?: { start: number; end: number }[]
+			/** The watch wrote `prompt` from this news. */
+			notice?: MessageNotice
 			attachments?: AttachmentView[]
 	  }
 	| {
@@ -2133,8 +2143,10 @@ export type MacHelperStatus =
 			screenCapture: boolean
 			/** What this Mac calls the Accessibility switch, when it is not by that name. */
 			accessibilityName?: string
+			/** A permission is missing, and the list may hold the row of a helper built here before. */
+			olderHelper?: true
 	  }
-	| { status: 'unavailable'; reason: 'compiler' | 'disabled' | 'failed' }
+	| { status: 'unavailable'; reason: 'compiler' | 'disabled' | 'system' | 'failed' }
 
 /** What the Quick Entry box hands to a window. */
 export interface QuickEntryItem {

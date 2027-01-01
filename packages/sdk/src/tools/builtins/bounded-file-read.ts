@@ -49,7 +49,8 @@ export async function readBoundedFile(
 	const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags)
 	try {
 		const info = await file.stat()
-		if (!info.isFile()) throw new Error('Read requires a regular file.')
+		if (!info.isFile())
+			throw new Error('Read requires a regular file; list a folder with a shell `ls`.')
 		if (info.size > maximum) throw inputTooLarge(maximum)
 		return await readBoundedChunks(
 			async (offset, length) => {

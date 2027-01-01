@@ -275,6 +275,17 @@ describe('the git runner', () => {
 		}
 	})
 
+	it('says that git is needed when the program answers as a missing one', () => {
+		const run = {
+			code: 127,
+			stdout: '',
+			stderr: 'git: command not found\n',
+			timedOut: false,
+			missing: false,
+		}
+		expect(explainGitFailure(run, 'https://example.com/x.git', 1000).kind).toBe('git-missing')
+	})
+
 	it('stops a run that writes too many files', async () => {
 		vi.useFakeTimers()
 		try {

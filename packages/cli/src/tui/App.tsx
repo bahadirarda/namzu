@@ -4273,6 +4273,8 @@ function AppBody({
 	const sideInputHeldRef = useRef<(() => boolean) | null>(null)
 	const [sideInputHeld, setSideInputHeld] = useState(false)
 	const [cardsHeld, setCardsHeld] = useState(false)
+	/** How the last turn ended, for the terminal's status. */
+	const turnEndRef = useRef<import('./program-status.js').TurnEnd | undefined>(undefined)
 	const cardGateRef = useRef<CardGate | null>(null)
 	if (cardGateRef.current === null) {
 		cardGateRef.current = new CardGate(
@@ -14573,6 +14575,30 @@ function AppBody({
 			clear()
 		}
 	}, [progressBarOn])
+	// The status the terminal is told (`program-status.ts`), read again at every draw; only a
+	// change is written.
+	useEffect(() => {
+		void import('./program-status.js').then(({ programStatus }) =>
+			programStatus.report({
+				startup: phase === 'trust' || phase === 'review' ? phase : undefined,
+				ask: titleNeedsAnswer
+					? askOnScreen() === 'question' || (choicePicker && !permission)
+						? 'question'
+						: 'permission'
+					: handoffPark?.browserSignIn
+						? 'auth'
+						: undefined,
+				// A paused reply that tries again by itself is still under way.
+				turn: state !== 'idle' || handoffPark?.autoResume !== undefined,
+				background: totalRunning(runningBackgroundNow()) > 0,
+				goal:
+					goalStatus?.phase === 'active' &&
+					goalActivation.isArmed(goalStatus.sessionId, goalStatus),
+				away: externalEditorRequest !== null,
+				end: turnEndRef.current,
+			}),
+		)
+	})
 	useEffect(() => {
 		const reset = () => {
 			if (lastTerminalTitleRef.current === undefined) return
@@ -19058,6 +19084,20 @@ function AppBody({
 						st.planChanged = undefined
 					}
 					clearReplyLive()
+					// For the terminal's status: a turn the person stopped, or one with more queued
+					// behind it, is not said to be done, and neither is one that broke off or paused.
+					if (ownsTurn)
+						turnEndRef.current =
+							ac.signal.aborted ||
+							st.outcome === 'cancelled' ||
+							(roundQueueRef.current.items().length > 0 && !shouldPauseQueued)
+								? undefined
+								: {
+										state:
+											st.outcome === 'failed' || st.queuePauseOutcome === 'paused'
+												? 'error'
+												: 'done',
+									}
 					setState('idle')
 					// The turn is over whether or not it is announced: from here a minute of
 					// quiet is what the idle notice measures.

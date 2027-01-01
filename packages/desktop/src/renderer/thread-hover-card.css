@@ -9,6 +9,48 @@
 	line-height: var(--leading-small);
 	pointer-events: none;
 }
+/* A card that answers: wide enough for a command, takes the pointer, scrolls inside when tall. */
+.thread-hover-card[data-request] {
+	width: min(440px, var(--available-width, 440px));
+	min-width: min(280px, 100%);
+	max-height: var(--available-height, none);
+	overflow-y: auto;
+	pointer-events: auto;
+}
+.thread-hover-card-title {
+	display: -webkit-box;
+	margin: 0;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow-wrap: anywhere;
+	font-weight: var(--weight-strong);
+}
+.thread-hover-card[data-request] .approval-surface {
+	margin: 0;
+}
+.thread-hover-card[data-request] .approval-card {
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	box-shadow: none;
+}
+.thread-hover-card[data-request] .approval-title {
+	font-size: var(--text-interface);
+	font-weight: var(--weight-control);
+}
+.thread-hover-card-waiting {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.thread-hover-card-waiting > span:first-child {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
 .thread-hover-card-head {
 	display: flex;
 	align-items: flex-start;

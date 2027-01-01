@@ -53,6 +53,7 @@ import {
 	hookSwitch,
 	isManagedHook,
 } from './hook-layers.js'
+import { clip, describeHookRuns } from './hook-runs.js'
 import { type HookOwner, hookOffKey, pluginHookOwner, readHooksOff } from './hooks-off.js'
 import {
 	type ConfigProvenance,
@@ -272,34 +273,7 @@ export interface DescribeFolderHooksOptions {
 	readonly trusted?: boolean
 }
 
-const MAX_RUNS_CHARS = 200
 const NONE_OFF: ReadonlySet<string> = new Set()
-
-const clip = (text: string, max = MAX_RUNS_CHARS): string => {
-	const flat = text.replace(/\s+/g, ' ').trim()
-	return flat.length > max ? `${flat.slice(0, max)}...` : flat
-}
-
-/** The address without credentials or a query, which can carry a token. */
-function plainAddress(url: string): string {
-	try {
-		const parsed = new URL(url)
-		return `${parsed.protocol}//${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname}`
-	} catch {
-		return url.split(/[?#]/)[0] ?? url
-	}
-}
-
-/** What an entry starts, in a line. */
-export function describeHookRuns(entry: HookEntry): string {
-	if (entry.type === 'http') return `POST ${plainAddress(entry.url)}`
-	if (entry.type === 'prompt') {
-		const first = entry.prompt.split(/\r?\n/).find((line) => line.trim().length > 0) ?? ''
-		return clip(first)
-	}
-	if (entry.type === 'mcp_tool') return clip(`mcp: ${entry.server}/${entry.tool}`)
-	return clip([entry.command, ...(entry.args ?? [])].join(' '))
-}
 
 function switchSource(source: ConfigSource | undefined): SwitchSource | undefined {
 	if (source === undefined) return undefined

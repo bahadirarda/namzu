@@ -37,6 +37,7 @@ import { SidebarRowRename } from './sidebar-row-rename.js'
 import { SectionMoveMenu } from './sidebar-section-moves.js'
 import { useStatusMarks } from './status-marks.js'
 import { ThreadHoverCard } from './thread-hover-card.js'
+import { type RowAnswers, ThreadRequestCard, rowWaiting } from './thread-request-card.js'
 import { Button } from './ui/button.js'
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from './ui/preview-card.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
@@ -56,6 +57,8 @@ export interface ThreadRowActions {
 	/** Absent when the host cannot pin. Used by the selection bar; a row pins from its menu. */
 	pin?: (view: ConversationView) => void
 	loadGit?: (projectId: string) => Promise<ProjectGitView | null>
+	/** Answers a waiting request from the row's card. Absent where a row only shows that it waits. */
+	answer?: RowAnswers
 }
 
 /** A project name this short is always shown whole; a longer one gives way to the conversation's name. */
@@ -63,6 +66,10 @@ const SHORT_PROJECT_LABEL = 10
 
 // While any row's menu is open no other row opens a card beside it.
 let menusOpen = 0
+
+/** What Tab steps through in a card that answers. */
+const STOPS =
+	'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), textarea, summary, [tabindex="0"]'
 
 export function ThreadCard({
 	conversation,
@@ -113,15 +120,49 @@ export function ThreadCard({
 	const time = relativeAge(conversation.updatedAt, Date.now())
 	const [cardOpen, setCardOpen] = useState(false)
 	const [menuOpen, setMenuOpen] = useState(false)
+	const focusInCard = useRef(false)
 	const intent = useMemo(
 		() =>
 			createHoverIntent({
 				onOpen: () => setCardOpen(true),
-				onClose: () => setCardOpen(false),
+				onClose: () => {
+					// A card that is gone holds no keyboard: a later answer must not pull it to this row.
+					focusInCard.current = false
+					setCardOpen(false)
+				},
 			}),
 		[],
 	)
 	useEffect(() => () => intent.cancel(), [intent])
+	// A conversation that waits for the person has a card to answer from: the pointer and the
+	// keyboard go into it. One that opened so stays enterable until it closes, also once answered.
+	const answers = checkbox ? undefined : rowActions?.answer
+	const waiting = answers ? rowWaiting(thread) : undefined
+	const entered = useRef(false)
+	if (!cardOpen) entered.current = false
+	else if (waiting) entered.current = true
+	const holds = cardOpen && entered.current
+	const card = useRef<HTMLDivElement>(null)
+	const inCard = (node: EventTarget | null) =>
+		node instanceof Node && Boolean(card.current?.contains(node))
+	/** The pointer or the keyboard left: a card that answers stays while the other is still with it. */
+	const letGo = () => {
+		if (card.current?.matches(':hover') || rowButton.current?.matches(':hover')) return
+		if (!inCard(document.activeElement)) intent.leave()
+	}
+	/** The keyboard is in the card of another row. */
+	const keyboardElsewhere = () => {
+		const held = document.activeElement?.closest('[data-row-card]')
+		return Boolean(held) && held !== card.current
+	}
+	const waitingId = waiting?.request?.id
+	// The buttons that held the keyboard leave with their request: it goes back to the row.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the request changing is the event
+	useEffect(() => {
+		if (!focusInCard.current || document.activeElement !== document.body) return
+		focusInCard.current = false
+		rowButton.current?.focus()
+	}, [waitingId])
 	// A row can leave its list with a menu open (a filter drops it); that menu no longer counts.
 	const holdsMenu = useRef(false)
 	useEffect(
@@ -133,7 +174,17 @@ export function ThreadCard({
 	)
 	useEffect(() => {
 		if (!cardOpen) return
-		const close = () => intent.cancel()
+		const close = (event: Event) => {
+			const scrolled = event.target
+			if (event.type === 'scroll' && scrolled instanceof Node) {
+				// A card that answers may scroll inside itself.
+				if (card.current?.contains(scrolled)) return
+				// The open conversation scrolls itself while a reply is written: a card that answers
+				// goes only when what scrolled carries its row.
+				if (entered.current && !scrolled.contains(rowButton.current)) return
+			}
+			intent.cancel()
+		}
 		window.addEventListener('scroll', close, true)
 		window.addEventListener('blur', close)
 		return () => {
@@ -216,10 +267,11 @@ export function ThreadCard({
 		'data-menu-open': menuOpen || undefined,
 		'data-status': glyph.kind === 'idle' ? undefined : glyph.kind,
 		onPointerEnter: (event: React.PointerEvent) => {
-			if (event.pointerType === 'touch' || menusOpen > 0) return
+			// Nor while the keyboard is in one row's card: a second one would open over it.
+			if (event.pointerType === 'touch' || menusOpen > 0 || keyboardElsewhere()) return
 			intent.enter()
 		},
-		onPointerLeave: () => intent.cancel(),
+		onPointerLeave: () => (holds ? letGo() : intent.cancel()),
 		onPointerDown: () => intent.cancel(),
 		...reorder?.drop,
 		// Text in a name being edited is selected by dragging over it.
@@ -282,7 +334,27 @@ export function ThreadCard({
 							aria-current={active ? 'page' : undefined}
 							onClick={onClick}
 							onDoubleClick={askRename}
+							onFocus={(event) => {
+								if (waiting && event.currentTarget.matches(':focus-visible')) intent.enter()
+							}}
+							onBlur={(event) => {
+								if ((waiting || holds) && !inCard(event.relatedTarget)) letGo()
+							}}
 							onKeyDown={(event) => {
+								if (holds && event.key === 'Tab' && !event.shiftKey) {
+									const first = card.current?.querySelector<HTMLElement>(STOPS)
+									if (first) {
+										event.preventDefault()
+										first.focus()
+									}
+									return
+								}
+								if (holds && event.key === 'Escape') {
+									event.preventDefault()
+									event.stopPropagation()
+									intent.cancel()
+									return
+								}
 								if (event.key !== 'F2' || !renames) return
 								event.preventDefault()
 								askRename()
@@ -352,21 +424,67 @@ export function ThreadCard({
 					side="bottom"
 					align="start"
 					sideOffset={4}
-					positionerClassName="pointer-events-none"
+					positionerClassName={holds ? undefined : 'pointer-events-none'}
+					ref={card}
+					data-row-card=""
+					// Events in the card bubble to the row, which closes on a press and reorders on keys.
+					onPointerEnter={() => holds && intent.enter()}
+					onPointerLeave={() => holds && letGo()}
+					onPointerDown={(event) => event.stopPropagation()}
+					onClick={(event) => event.stopPropagation()}
+					onDoubleClick={(event) => event.stopPropagation()}
+					onContextMenu={(event) => event.stopPropagation()}
+					onFocus={() => {
+						focusInCard.current = true
+						intent.enter()
+					}}
+					onBlur={(event) => {
+						if (inCard(event.relatedTarget)) return
+						focusInCard.current = false
+						if (event.relatedTarget !== rowButton.current) letGo()
+					}}
+					onKeyDown={(event) => {
+						event.stopPropagation()
+						if (event.key === 'Escape') {
+							event.preventDefault()
+							rowButton.current?.focus()
+							intent.cancel()
+						} else if (event.key === 'Tab') {
+							const stops = [...event.currentTarget.querySelectorAll<HTMLElement>(STOPS)]
+							if (event.target !== (event.shiftKey ? stops[0] : stops.at(-1))) return
+							// Back to the row; past the last button, Tab goes on from there.
+							if (event.shiftKey) event.preventDefault()
+							rowButton.current?.focus()
+						}
+					}}
 				>
-					<ThreadHoverCard
-						conversation={conversation}
-						project={project}
-						messages={thread?.messages}
-						loadGit={rowActions?.loadGit}
-					/>
+					{waiting && answers ? (
+						<ThreadRequestCard
+							conversation={conversation}
+							project={project}
+							waiting={waiting}
+							answers={answers}
+							onOpen={() => {
+								intent.cancel()
+								onClick()
+							}}
+						/>
+					) : (
+						<ThreadHoverCard
+							conversation={conversation}
+							project={project}
+							messages={thread?.messages}
+							loadGit={rowActions?.loadGit}
+						/>
+					)}
 				</PreviewCardPopup>
 			</PreviewCard>
 			{actions && (
 				<div
 					ref={setActionsEl}
 					className="sidebar-thread-actions"
-					onPointerEnter={() => intent.cancel()}
+					// The buttons take the card's place, but not from under the keyboard.
+					onPointerEnter={() => inCard(document.activeElement) || intent.cancel()}
 					// A right-click inside the open menu is not one on the row, nor is one on its button.
 					onContextMenu={ownRightClicksOnly}
 				>

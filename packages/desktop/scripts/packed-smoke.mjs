@@ -40,11 +40,14 @@ export function missingFiles(cliDir, files) {
 	})
 }
 
-/** The environment of every child: the build's own, minus what could point at other code, with scratch homes. */
+/**
+ * The environment of every child: the build's own, minus what could point at other code and minus the
+ * signing credentials (the packed engine and npm carry other people's code), with scratch homes.
+ */
 export function smokeEnv(home, base = process.env) {
 	const env = { ...base }
 	for (const key of Object.keys(env))
-		if (key === 'NODE_PATH' || key === 'NODE_OPTIONS' || key.startsWith('WSL')) delete env[key]
+		if (/^(NODE_PATH$|NODE_OPTIONS$|WSL|CSC_|MAC_CSC_|APPLE_)/.test(key)) delete env[key]
 	return {
 		...env,
 		ELECTRON_RUN_AS_NODE: '1',
@@ -94,6 +97,9 @@ export function toolchainCommands(toolchainDir, platform) {
 	]
 	const git = join(toolchainDir, 'git', 'cmd', 'git.exe')
 	if (existsSync(git)) commands.push({ name: 'git', path: git, expect: /^git version \d+\.\d+/, direct: true })
+	// A Mac that builds the app has Apple's tools, so the git before the placeholder must reach them.
+	const guard = join(toolchainDir, 'git-guard', 'git')
+	if (existsSync(guard)) commands.push({ name: 'git', path: guard, expect: /^git version \d+\.\d+/ })
 	// MinGit's own shell, which the command tool runs lines in on a PC without Git for Windows.
 	const sh = join(toolchainDir, 'git', 'usr', 'bin', 'sh.exe')
 	if (existsSync(sh)) commands.push({ name: 'sh', path: sh, args: ['-c', 'echo ok'], expect: /^ok$/, direct: true })

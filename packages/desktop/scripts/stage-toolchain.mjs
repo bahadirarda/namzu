@@ -2,6 +2,7 @@
 //   bin/        node, npm and npx shims that run the app's own executable as Node (and the pinned npm)
 //   npm/        a pinned npm, vendored from its registry tarball (it bundles its dependencies)
 //   git/        on Windows, a pinned portable Git for Windows (MinGit), used only when the machine has no git
+//   git-guard/  on a Mac, a git that stands before Apple's placeholder (src/main/mac-path.ts)
 // stage-installer.mjs calls stageToolchain; this file owns everything about it, so the two installer
 // staging changes (this and the Pal image) merge without touching each other.
 import { createHash } from 'node:crypto'
@@ -75,6 +76,19 @@ export function shimFiles(platform) {
 	}
 	return files
 }
+
+/** `/usr/bin/git` without Apple's developer tools opens the box that installs them; this answers as a missing git. */
+export const GIT_GUARD = `#!/bin/sh
+tools=$(/usr/bin/xcode-select -p 2>/dev/null) && [ -x "$tools/usr/bin/git" ] && exec /usr/bin/git "$@"
+echo 'git: command not found' >&2
+exit 127
+`
+
+/**
+ * npm installs a global program beside the node that runs it, which on a Mac is inside the signed app.
+ * The lowest of npm's own settings files: one of the person's still wins.
+ */
+export const MAC_NPMRC = 'prefix=${HOME}/.npm-global\n'
 
 /** The archive for MinGit on `target`, or undefined where the app does not need one (git ships with the OS or its tools). */
 export function mingitFor(target) {
@@ -159,6 +173,12 @@ export async function stageToolchain(out, target, options = {}) {
 		join(root, 'npm/NAMZU-NPM.txt'),
 		`npm ${pins.npm.version} from the npm registry\n${pins.npm.url}\nsha256 ${pins.npm.sha256}\nsha512 ${pins.npm.sha512}\nnpm is under the Artistic License 2.0 (LICENSE in this folder); its bundled packages carry their own licenses.\n`,
 	)
+
+	if (target.platform === 'darwin') {
+		writeFileSync(join(root, 'npm/npmrc'), MAC_NPMRC)
+		mkdirSync(join(root, 'git-guard'))
+		writeFileSync(join(root, 'git-guard/git'), GIT_GUARD, { mode: 0o755 })
+	}
 
 	// git/: MinGit, only where the OS has no git of its own to lean on.
 	let gitMb

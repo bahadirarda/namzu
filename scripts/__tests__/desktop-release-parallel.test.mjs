@@ -65,3 +65,54 @@ test('the slow downloads and builds are cached', () => {
 	assert.ok(cached('package').some((c) => /cargo-target/.test(c) && /Cargo\.lock/.test(c)))
 	assert.match(text, /NAMZU_RUNTIME_CACHE: \$\{\{ runner\.temp \}\}\/namzu-runtime-cache/)
 })
+
+test('the Mac jobs stand beside the Windows ones and never hold them back', () => {
+	const mac = ['mac-package', 'mac-smoke', 'publish-mac']
+	for (const job of ['image', 'updater', 'stage', 'package', 'install-smoke', 'publish'])
+		assert.ok(!needs(job).some((waited) => mac.includes(waited)), `${job} waits for no Mac job`)
+	assert.deepEqual(needs('mac-package'), [])
+	assert.ok(needs('mac-smoke').includes('mac-package'))
+	for (const job of ['publish', 'mac-package', 'mac-smoke'])
+		assert.ok(needs('publish-mac').includes(job), `publish-mac waits for ${job}`)
+	for (const job of ['mac-package', 'mac-smoke'])
+		assert.deepEqual(wf.jobs[job].strategy.matrix.include.map((entry) => entry.arch), ['arm64', 'x64'])
+})
+
+test('only a signed Mac package is published, checked again before the upload', () => {
+	assert.match(wf.jobs['publish-mac'].if, /needs\.mac-package\.outputs\.mode == 'signed'/)
+	assert.match(wf.jobs['publish-mac'].if, /!inputs\.dry_run/)
+	const steps = wf.jobs['publish-mac'].steps
+	const verify = steps.findIndex((step) => /verify-mac-release\.mjs/.test(step.run ?? ''))
+	const upload = steps.findIndex((step) => /gh release upload/.test(step.run ?? ''))
+	assert.ok(verify >= 0 && verify < upload)
+	assert.equal(steps[verify].env.GH_TOKEN, '')
+	// The feed file is replaced after the zips it names.
+	const run = steps.map((step) => step.run ?? '').join('\n')
+	assert.ok(run.indexOf('--clobber "mac/Namzu-$VERSION-$arch.zip"') < run.indexOf('--clobber mac/latest-mac.yml'))
+})
+
+test('the certificate is only where main runs, and only beside what the lockfile pins', () => {
+	const secret = /secrets\.(?!GITHUB_TOKEN\b)/
+	for (const [name, job] of Object.entries(wf.jobs)) {
+		if (secret.test(JSON.stringify(job)))
+			assert.ok(['mac-package', 'publish-mac'].includes(name), `${name} reads no secret`)
+	}
+	// Any other branch names an environment without secrets, so its package is ad hoc.
+	assert.equal(
+		wf.jobs['mac-package'].environment,
+		"${{ github.ref == 'refs/heads/main' && 'desktop-mac-release' || 'desktop-mac-trial' }}",
+	)
+	assert.equal(wf.jobs['publish-mac'].environment, 'desktop-mac-release')
+	assert.match(wf.jobs['publish-mac'].if, /github\.ref == 'refs\/heads\/main'/)
+	const runs = wf.jobs['mac-package'].steps.map((step) => step.run ?? '').join('\n')
+	assert.doesNotMatch(runs, /npm install (?!--frozen-lockfile)|npx /)
+})
+
+test('the versioned release tells which disk image is for which Mac, after both are there', () => {
+	const steps = wf.jobs['publish-mac'].steps
+	const at = (pattern) => steps.findIndex((step) => pattern.test(step.run ?? ''))
+	const write = at(/mac-release-notes\.mjs/)
+	assert.ok(at(/mac\/Namzu-\$VERSION-arm64\.dmg/) < write)
+	assert.equal(steps[write].env.GH_TOKEN, '')
+	assert.ok(at(/--json body/) < write && write < at(/gh release edit "desktop-v\$VERSION"/))
+})

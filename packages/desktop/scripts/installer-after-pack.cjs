@@ -1,6 +1,6 @@
 // electron-builder never copies a node_modules folder through extraResources, so the CLI's
 // dependencies are put beside it here, before the installer is built from the unpacked app.
-const { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
+const { chmodSync, cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -27,6 +27,10 @@ function stripNodePty(dir, target) {
 			if (entry !== keep) rmSync(join(prebuilds, entry), { recursive: true, force: true })
 		}
 	}
+	// macOS starts terminals through this program; some npm releases ship it without execute bits,
+	// and a signed app in Applications is no place to repair it later.
+	const spawnHelper = join(prebuilds, keep, 'spawn-helper')
+	if (target.platform === 'darwin' && existsSync(spawnHelper)) chmodSync(spawnHelper, 0o755)
 	for (const name of ['build', 'src', 'deps', 'third_party', 'scripts', 'binding.gyp'])
 		rmSync(join(dir, name), { recursive: true, force: true })
 	// The compiler's headers, which a deploy may leave beside the package under a versioned name.
@@ -145,7 +149,9 @@ async function verifyComplete(context, { check, log = console.log } = {}) {
 	const resources = resourcesFolder(context.appOutDir, context.electronPlatformName, context.packager.appInfo.productFilename)
 	// A build staged with the swap helper must pack it, and on Windows it must run its self test.
 	// A build staged without one (stage-installer's note is there instead) is the installer-only path.
-	const carriesUpdater = !existsSync(join(resources, 'updater', 'README.txt'))
+	// A Mac app updates through Squirrel.Mac and carries none.
+	const carriesUpdater =
+		context.electronPlatformName !== 'darwin' && !existsSync(join(resources, 'updater', 'README.txt'))
 	const result = lib.checkPackedResources(resources, {
 		requireToolchain: true,
 		// The Windows driver must still be the file that was staged (its note records the SHA-256).
@@ -182,7 +188,8 @@ exports.verifyComplete = verifyComplete
  */
 async function verifyPacked(context, target, { smoke, spawn, host = process, log = console.log } = {}) {
 	const lib = smoke ?? (await import(pathToFileURL(join(__dirname, 'packed-smoke.mjs')).href))
-	const cliDir = join(context.appOutDir, 'resources', 'cli')
+	const resources = () =>
+		resourcesFolder(context.appOutDir, target.platform, context.packager.appInfo.productFilename)
 	const manifestFile = join(context.packager.projectDir, 'packed-smoke.json')
 	if (!lib.runsOn(target, host) && !existsSync(manifestFile)) {
 		log(`Packed engine check skipped: ${target.platform}-${target.arch} installer built on ${host.platform}-${host.arch}.`)
@@ -197,8 +204,8 @@ async function verifyPacked(context, target, { smoke, spawn, host = process, log
 		target,
 		host,
 		exe: packedExecutable(context.appOutDir, target.platform, context.packager.appInfo.productFilename),
-		cliDir,
-		toolchainDir: join(context.appOutDir, 'resources', 'toolchain'),
+		cliDir: join(resources(), 'cli'),
+		toolchainDir: join(resources(), 'toolchain'),
 		natives: manifest.natives ?? [],
 		requiredFiles: manifest.requiredFiles ?? [],
 		scratchRoot: tmpdir(),
@@ -222,18 +229,19 @@ exports.verifyPacked = verifyPacked
  * node_modules folder it copies through extraResources, so the staged ones are copied here, beside
  * the rest of the packed toolchain. Without them npm and npx fail on a clean machine.
  */
-function copyToolchainModules(projectDir, appOutDir) {
+function copyToolchainModules(projectDir, appOutDir, resources = join(appOutDir, 'resources')) {
 	const staged = join(projectDir, 'extra', 'toolchain', 'npm', 'node_modules')
 	if (!existsSync(staged)) throw new Error(`The staged toolchain has no npm/node_modules at ${staged}.`)
-	const to = join(appOutDir, 'resources', 'toolchain', 'npm', 'node_modules')
+	const to = join(resources, 'toolchain', 'npm', 'node_modules')
 	cpSync(staged, to, { recursive: true, dereference: false, verbatimSymlinks: true })
 	return to
 }
 exports.copyToolchainModules = copyToolchainModules
 
 exports.default = async function afterPack(context) {
+	const resources = resourcesFolder(context.appOutDir, context.electronPlatformName, context.packager.appInfo.productFilename)
 	const from = join(context.packager.projectDir, 'extra', 'cli', 'node_modules')
-	const to = join(context.appOutDir, 'resources', 'cli', 'node_modules')
+	const to = join(resources, 'cli', 'node_modules')
 	if (!existsSync(from)) throw new Error(`The staged CLI has no node_modules at ${from}.`)
 	cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true })
 	// node-pty is an optional dependency of the CLI: a missing one only turns terminals off, but an
@@ -242,8 +250,15 @@ exports.default = async function afterPack(context) {
 	if (!stripNodePty(join(to, 'node-pty'), { platform: context.electronPlatformName, arch }))
 		throw new Error(`The staged CLI has no node-pty at ${join(to, 'node-pty')}; terminals would be unavailable.`)
 	rmSync(join(to, 'node-addon-api'), { recursive: true, force: true })
-	copyToolchainModules(context.packager.projectDir, context.appOutDir)
-	writeAppUpdateYml(join(resourcesFolder(context.appOutDir, context.electronPlatformName, context.packager.appInfo.productFilename), 'app-update.yml'), context.packager.config.publish)
+	copyToolchainModules(context.packager.projectDir, context.appOutDir, resources)
+	writeAppUpdateYml(join(resources, 'app-update.yml'), context.packager.config.publish)
 	await verifyComplete(context)
 	await verifyPacked(context, { platform: context.electronPlatformName, arch })
+	// A Mac build without credentials (package-mac.mjs) is signed ad hoc here, last, so that nothing
+	// changes the app after its seal; electron-builder then signs nothing and reads no keychain.
+	if (context.electronPlatformName === 'darwin' && process.env.NAMZU_MAC_ADHOC === '1')
+		await require('./mac-sign.cjs').default({
+			app: join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`),
+			identity: '-',
+		})
 }

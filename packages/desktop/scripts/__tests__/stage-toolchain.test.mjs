@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, test } from 'node:test'
 import { checkToolchain, toolchainFiles } from '../check-packed.mjs'
 import { toolchainCommands } from '../packed-smoke.mjs'
-import { MINGIT, NPM, mingitFor, shimFiles, stageToolchain } from '../stage-toolchain.mjs'
+import { GIT_GUARD, MINGIT, NPM, mingitFor, shimFiles, stageToolchain } from '../stage-toolchain.mjs'
 
 const roots = []
 afterEach(() => {
@@ -137,6 +137,30 @@ test('a Linux staging has no git folder', async () => {
 	assert.ok(existsSync(join(out, 'extra/toolchain/bin/npx')))
 })
 
+test('a Mac staging keeps npm out of the app and has a git that never opens the installer box', async () => {
+	const work = scratch()
+	const complete = ['package.json', 'bin/npm-cli.js', 'bin/npx-cli.js', 'node_modules/semver/package.json']
+	put(join(work, 'src'), Object.fromEntries(complete.map((file) => [`package/${file}`, '{}'])))
+	const tgz = join(work, 'npm.tgz')
+	execFileSync('tar', ['-czf', tgz, '-C', join(work, 'src'), 'package'])
+	const out = join(work, 'out')
+	mkdirSync(out)
+	const { root } = await stageToolchain(out, { platform: 'darwin', arch: 'arm64' }, { npm: { ...NPM, sha256: sha(tgz) }, npmArchive: tgz })
+	assert.deepEqual(checkToolchain(join(out, 'extra'), 'darwin'), [])
+	assert.equal(readFileSync(join(root, 'npm/npmrc'), 'utf8'), 'prefix=${HOME}/.npm-global\n')
+	assert.notEqual(statSync(join(root, 'git-guard/git')).mode & 0o100, 0)
+
+	// Stand-ins for Apple's two programs: the guard is run, never the machine's own git.
+	const tools = join(work, 'tools')
+	put(tools, { 'usr/bin/git': '', select: `#!/bin/sh\necho '${tools}'\n`, git: '#!/bin/sh\necho "ran $*"\n' })
+	for (const file of ['usr/bin/git', 'select', 'git']) chmodSync(join(tools, file), 0o755)
+	const guard = (select) =>
+		spawnSync('sh', ['-c', GIT_GUARD.replaceAll('/usr/bin/xcode-select', select).replaceAll('/usr/bin/git "$@"', `${tools}/git "$@"`), 'git', 'status', '-s'], { encoding: 'utf8' })
+	assert.equal(guard(join(tools, 'select')).stdout, 'ran status -s\n')
+	const absent = guard(join(tools, 'none'))
+	assert.deepEqual([absent.status, absent.stdout, absent.stderr], [127, '', 'git: command not found\n'])
+})
+
 test('the packed-app check names what a toolchain lacks', () => {
 	const resources = scratch()
 	assert.match(checkToolchain(resources, 'win32')[0], /does not exist/)
@@ -157,4 +181,7 @@ test('the packed smoke runs node, npm, npx and git through the shims', () => {
 	assert.ok(win[1].expect.test('11.21.3') && !win[1].expect.test('11.21.30'))
 	assert.ok(win[3].direct)
 	assert.deepEqual(toolchainCommands(scratch(), 'linux').map((c) => c.name), ['node', 'npm', 'npx'])
+	const mac = scratch()
+	put(mac, { 'git-guard/git': '' })
+	assert.equal(toolchainCommands(mac, 'darwin').at(-1).path, join(mac, 'git-guard/git'))
 })

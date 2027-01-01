@@ -520,6 +520,14 @@ export function checkNativeHelper(resources, platform) {
  * Every program the installer carries (scripts/bundled-programs.mjs) must be packed. Names the program
  * in the person's words, so a build that lost one says which feature would not work.
  */
+export function checkMacHelper(resources, platform) {
+	if (platform !== 'darwin') return []
+	const contents = join(resources, '..', 'Helpers', 'Namzu Computer Use.app', 'Contents')
+	return ['Info.plist', join('MacOS', 'NamzuComputerUse')]
+		.filter((file) => !existsSync(join(contents, file)))
+		.map((file) => `The screen control helper is missing Contents/Helpers/Namzu Computer Use.app/Contents/${file}.`)
+}
+
 export function checkBundledPrograms(resources, platform) {
 	const failures = []
 	for (const program of programsFor(platform))
@@ -553,7 +561,7 @@ export function checkToolchain(resources, platform) {
 	const root = join(resources, 'toolchain')
 	if (!existsSync(root))
 		return [`${root} does not exist; the app would ask the person to install Node and git by hand.`]
-	return toolchainFiles(platform)
+	return [...toolchainFiles(platform), ...(platform === 'darwin' ? ['npm/npmrc', 'git-guard/git'] : [])]
 		.filter((file) => !existsSync(join(root, file)))
 		.map((file) => `toolchain/${file} is not packed; the bundled toolchain is incomplete.`)
 }
@@ -664,6 +672,7 @@ export function checkPackedResources(resources, options = {}) {
 	if (options.requireToolchain) failures.push(...checkToolchain(resources, options.platform ?? process.platform))
 	// Packed beside the toolchain on every Windows installer build (verifyComplete asks for both).
 	if (options.requireToolchain) failures.push(...checkNativeHelper(resources, options.platform ?? process.platform))
+	if (options.requireToolchain) failures.push(...checkMacHelper(resources, options.platform ?? process.platform))
 	// Anything else the inventory lists outside those three places also fails the build when it is not packed.
 	if (options.requireToolchain) {
 		const platform = options.platform ?? process.platform

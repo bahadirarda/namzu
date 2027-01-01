@@ -4,12 +4,14 @@ import { type Server, createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { utils, write } from '@e965/xlsx'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DEFAULT_CONNECTOR_MAX_DOWNLOAD_BYTES } from '../../../connector/http-operation.js'
 import { GuardedFetchProvider } from '../../../connector/web/guarded-fetch.js'
 import type { SessionId, TurnId } from '../../../types/ids/index.js'
 import type { ToolContext } from '../../../types/tool/index.js'
+import { ReadFileTool } from '../read-file.js'
 import { WebFetchTool } from '../web.js'
 
 /**
@@ -93,6 +95,35 @@ const ALL_BYTES = Uint8Array.from({ length: 1024 }, (_, i) => i % 256)
 const PDF = Uint8Array.from([...Buffer.from('%PDF-1.7\n'), ...ALL_BYTES])
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...ALL_BYTES])
 const ZIP = Uint8Array.from([0x50, 0x4b, 0x03, 0x04, ...ALL_BYTES])
+/** The first bytes of the old binary Office container. */
+const OLE = Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ...ALL_BYTES])
+const DOCX = storedZip('word/document.xml', '<w:document><w:p><w:t>Total</w:t></w:p></w:document>')
+const book = utils.book_new()
+utils.book_append_sheet(book, utils.aoa_to_sheet([['Total', 3]]), 'Sheet1')
+const XLS = new Uint8Array(write(book, { type: 'buffer', bookType: 'biff8' }) as Buffer)
+
+/** A zip of one stored entry; the checksum is left zero, the reader does not use it. */
+function storedZip(name: string, text: string): Uint8Array {
+	const body = Buffer.from(text)
+	const file = Buffer.from(name)
+	const local = Buffer.alloc(30)
+	local.writeUInt32LE(0x04034b50, 0)
+	local.writeUInt32LE(body.length, 18)
+	local.writeUInt32LE(body.length, 22)
+	local.writeUInt16LE(file.length, 26)
+	const head = Buffer.alloc(46)
+	head.writeUInt32LE(0x02014b50, 0)
+	head.writeUInt32LE(body.length, 20)
+	head.writeUInt32LE(body.length, 24)
+	head.writeUInt16LE(file.length, 28)
+	const end = Buffer.alloc(22)
+	end.writeUInt32LE(0x06054b50, 0)
+	end.writeUInt16LE(1, 8)
+	end.writeUInt16LE(1, 10)
+	end.writeUInt32LE(head.length + file.length, 12)
+	end.writeUInt32LE(local.length + file.length + body.length, 16)
+	return Buffer.concat([local, file, body, head, file, end])
+}
 
 describe('a download that is not text is saved byte for byte', () => {
 	it('saves a PDF and names the path and the pages rule', async () => {
@@ -130,6 +161,31 @@ describe('a download that is not text is saved byte for byte', () => {
 		const result = await call(context(dir), `${origin}/report`)
 
 		expect((result.data as { path: string }).path).toBe(join(dir, 'report.docx'))
+	})
+
+	// The read tool is named exactly where it opens the saved file; it refuses old Word and PowerPoint.
+	it.each([
+		['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', DOCX, true],
+		['xls', 'application/vnd.ms-excel', XLS, true],
+		['doc', 'application/msword', OLE, false],
+		['ppt', 'application/vnd.ms-powerpoint', OLE, false],
+	])('says how a saved .%s is read, and that way works', async (ext, type, body, readOpensIt) => {
+		const origin = await serve({ [`/old.${ext}`]: { type, body } })
+		const dir = await folder()
+
+		const saved = await call(context(dir), `${origin}/old.${ext}`)
+		const { path } = saved.data as { path: string }
+		const read = await ReadFileTool.execute({ path } as never, {
+			...context(dir),
+			workingDirectory: dir,
+		})
+
+		expect(path).toBe(join(dir, `old.${ext}`))
+		expect(read.success).toBe(readOpensIt)
+		expect(saved.output).toContain(
+			readOpensIt ? 'Read it with the read tool.' : 'Extract or convert it with a shell command.',
+		)
+		expect(saved.output.includes('read tool')).toBe(readOpensIt)
 	})
 
 	it('saves a zip as a zip', async () => {

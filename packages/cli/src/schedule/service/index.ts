@@ -9,7 +9,6 @@ import { mkdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { SchedulePaths } from '../paths.js'
-import { installLaunchd, launchdLabel, launchdPlistPath, uninstallLaunchd } from './launchd.js'
 import {
 	type ServiceArtifact,
 	type ServiceManifest,
@@ -66,6 +65,8 @@ export interface InstallRequest {
 	readonly electron?: boolean
 	/** Test seam: does this path exist (the versioned launcher is found by it). */
 	readonly exists?: (path: string) => boolean
+	/** Test seam: is this path on a volume nothing can be written to. */
+	readonly readOnly?: (path: string) => boolean
 }
 
 /**
@@ -162,6 +163,10 @@ export async function installService(
 			return { manifest, problems, notes }
 		}
 		case 'launchd': {
+			const { installLaunchd, launchdLabel, launchdPlistPath, refusePassingCopy } = await import(
+				'./launchd.js'
+			)
+			refusePassingCopy(request.program.node, request.readOnly)
 			const label = launchdLabel(request.name)
 			const plist = launchdPlistPath(label)
 			const { domain, problems } = await installLaunchd(
@@ -170,6 +175,7 @@ export async function installService(
 				{
 					run,
 					uid: process.getuid?.() ?? 501,
+					env: ctx.env,
 				},
 				plist,
 			)
@@ -320,11 +326,13 @@ async function removeArtifact(
 				unitFile?.type === 'file' ? unitFile.path : systemdUnitPath(manifest.name, ctx.env),
 			)
 		}
-		case 'launchd-agent':
+		case 'launchd-agent': {
+			const { uninstallLaunchd } = await import('./launchd.js')
 			return uninstallLaunchd(artifact.label, artifact.domain, {
 				run: ctx.run,
 				uid: process.getuid?.() ?? 501,
 			})
+		}
 		case 'windows-task': {
 			const schtasks = manifest.windows?.schtasks ?? 'schtasks.exe'
 			const cwd = windowsCwd(ctx, manifest)
@@ -448,13 +456,11 @@ export async function stopService(
 		case 'launchd': {
 			const agent = manifest.artifacts.find((a) => a.type === 'launchd-agent')
 			if (agent?.type !== 'launchd-agent') return ['no launchd agent in the manifest']
-			// Disabled as well as booted out: the plist stays in LaunchAgents, and
-			// with RunAtLoad and KeepAlive the next login would start the daemon,
-			// which would find the stop request, exit and be started again.
-			const disabled = await ctx.run('launchctl', ['disable', `${agent.domain}/${agent.label}`])
-			const out = await ctx.run('launchctl', ['bootout', `${agent.domain}/${agent.label}`])
-			if (disabled.code !== 0) return [disabled.stderr.trim() || 'launchctl disable failed']
-			return out.code === 0 ? [] : [out.stderr.trim() || 'launchctl bootout failed']
+			const { stopLaunchd } = await import('./launchd.js')
+			return stopLaunchd(agent.label, agent.domain, {
+				run: ctx.run,
+				uid: process.getuid?.() ?? 501,
+			})
 		}
 		case 'windows-task':
 		case 'wsl-windows-task': {
