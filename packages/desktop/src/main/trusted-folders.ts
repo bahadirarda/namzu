@@ -98,8 +98,13 @@ export interface FolderTrustGuard {
 	 * with the setting off the record is brought up to date and nothing is reported.
 	 */
 	check(path: string): Promise<string[]>
-	/** Desktop granted trust to the folder as it is now. */
-	record(path: string): Promise<void>
+	/**
+	 * Desktop granted trust to the folder: as it was when the person was asked about it, or as it is
+	 * now where nobody was asked. `check` then reports what was written since the question.
+	 */
+	record(path: string, asked?: FolderFingerprint): Promise<void>
+	/** What the folder was last trusted as, for a folder that is about to move. */
+	recorded(path: string): FolderFingerprint | undefined
 	/** The folder left Desktop: drop what was recorded about it, so adding it back starts fresh. */
 	forget(path: string): void
 }
@@ -129,9 +134,12 @@ export function createFolderTrustGuard(deps: {
 			const changes = fingerprintChanges(stored, now)
 			return changes.length ? changes : ['automatic settings changed']
 		},
-		async record(path) {
+		async record(path, asked) {
 			const key = canonical(path)
-			deps.store.set(key, await fingerprint(key))
+			deps.store.set(key, asked ?? (await fingerprint(key)))
+		},
+		recorded(path) {
+			return deps.store.get(canonical(path))
 		},
 		forget(path) {
 			deps.store.delete(canonical(path))

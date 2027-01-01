@@ -17,6 +17,12 @@ import { MOUSE_OFF, mouseOn } from '../../workspaces/mouse.js'
 
 export type WheelDirection = 'up' | 'down'
 
+/** The cell the pointer was on when the wheel turned; `x` and `y` count from 1. */
+export interface WheelAt {
+	readonly x: number
+	readonly y: number
+}
+
 /**
  * The left button pressed, moved while held, or let go; or the pointer moved with no button down
  * (`move`, reported only while any-motion reporting is on). `x` and `y` count from 1. A modifier
@@ -47,6 +53,8 @@ export interface MouseFilter {
 	feed(chunk: string): {
 		readonly text: string
 		readonly wheel: readonly WheelDirection[]
+		/** Where each notch of `wheel` was; absent when there was none. */
+		readonly wheelAt?: readonly WheelAt[]
 		readonly pointer: readonly PointerReport[]
 		/** The right button was pressed with nothing held; absent when it was not. */
 		readonly secondary?: true
@@ -84,14 +92,17 @@ export function createMouseFilter(): MouseFilter {
 			held = ''
 			if (!input.includes('\u001b[<')) return { text: input, wheel: [], pointer: [] }
 			const wheel: WheelDirection[] = []
+			const wheelAt: WheelAt[] = []
 			const pointer: PointerReport[] = []
 			let secondary = false
 			let text = input.replace(REPORT, (_all, code: string, x: string, y: string, kind: string) => {
 				// Button 2 alone: no motion, wheel or modifier bits.
 				if (kind === 'M' && Number(code) === 2) secondary = true
 				const direction = kind === 'M' ? wheelOf(Number(code)) : null
-				if (direction) wheel.push(direction)
-				else {
+				if (direction) {
+					wheel.push(direction)
+					wheelAt.push({ x: Number(x), y: Number(y) })
+				} else {
 					const report = pointerOf(Number(code), Number(x), Number(y), kind)
 					if (report) pointer.push(report)
 				}
@@ -107,7 +118,13 @@ export function createMouseFilter(): MouseFilter {
 				held = tail[0]
 				text = text.slice(0, tail.index)
 			}
-			return { text, wheel, pointer, ...(secondary ? { secondary } : {}) }
+			return {
+				text,
+				wheel,
+				pointer,
+				...(wheelAt.length > 0 ? { wheelAt } : {}),
+				...(secondary ? { secondary } : {}),
+			}
 		},
 	}
 }
@@ -131,7 +148,7 @@ interface WheelOutput {
 export function installMouseWheel(
 	stdin: WheelInput,
 	stdout: WheelOutput,
-	onWheel: (direction: WheelDirection) => void,
+	onWheel: (direction: WheelDirection, at?: WheelAt) => void,
 	onPointer?: (report: PointerReport) => void,
 	options: {
 		readonly hover?: boolean
@@ -156,7 +173,7 @@ export function installMouseWheel(
 		if (typeof chunk !== 'string') return chunk
 		if (options.bypass?.() === true) return chunk
 		const filtered = filter.feed(chunk)
-		for (const direction of filtered.wheel) onWheel(direction)
+		filtered.wheel.forEach((direction, i) => onWheel(direction, filtered.wheelAt?.[i]))
 		if (onPointer) for (const report of filtered.pointer) onPointer(report)
 		if (filtered.secondary) options.onSecondary?.()
 		return filtered.text

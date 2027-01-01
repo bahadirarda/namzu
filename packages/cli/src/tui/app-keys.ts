@@ -104,6 +104,7 @@ type AppKeysScope = Pick<
 	| 'rightPaste'
 	| 'setMessages'
 	| 'setTranscriptScreen'
+	| 'sidePane'
 	| 'readingScreen'
 	| 'scrollOpen'
 	| 'palDefinitionRef'
@@ -300,6 +301,7 @@ type AppKeysScope = Pick<
 >
 
 export function useAppKeys(app: AppKeysScope) {
+	const { sidePane } = app
 	const { ctx, setCtx, ctxRef, clipboard, terminal, fullscreenControl, fullscreenSearching } = app
 	const { rightPaste, setMessages, setTranscriptScreen, readingScreen, scrollOpen } = app
 	const { palDefinitionRef, state, phase, setPhase, startupInputRef, setStartupWaiting } = app
@@ -371,7 +373,7 @@ export function useAppKeys(app: AppKeysScope) {
 		(input, key) => {
 			lastKeyAtRef.current = Date.now()
 			terminalFocus.noteInput()
-			if (sideChatActive) return
+			if (sideChatActive || sidePane.takes(input, key)) return
 			if (readingScreen || (scrollOpen && permission === null)) return
 			// The fullscreen search line owns typed keys; only Esc (closes it) and
 			// Ctrl+C (interrupt) stay the App's.
@@ -2002,7 +2004,7 @@ export function useAppKeys(app: AppKeysScope) {
 				void printLiveRowsBeforeClear().then(() => {
 					settleAllRef.current = false
 					setMessages([])
-					resetTranscript()
+					resetTranscript({ closeSidePane: true })
 				})
 				return
 			}

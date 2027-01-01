@@ -72,7 +72,12 @@ describe('the pointer filter', () => {
 	it('waits for the rest of a report that was split across two reads', () => {
 		const filter = createMouseFilter()
 		expect(filter.feed('x\u001b[<6')).toEqual({ text: 'x', wheel: [], pointer: [] })
-		expect(filter.feed('4;10;5Mz')).toEqual({ text: 'z', wheel: ['up'], pointer: [] })
+		expect(filter.feed('4;10;5Mz')).toEqual({
+			text: 'z',
+			wheel: ['up'],
+			wheelAt: [{ x: 10, y: 5 }],
+			pointer: [],
+		})
 	})
 })
 

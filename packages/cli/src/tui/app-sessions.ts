@@ -2031,7 +2031,7 @@ export async function switchConversationIn(app: SwitchConversationScope, conv: R
 	// The rows the live region still holds are printed before the screen is cleared, as /clear does.
 	await printLiveRowsBeforeClear()
 	settleAllRef.current = false
-	resetTranscript()
+	resetTranscript({ closeSidePane: true })
 	if (!fullscreenOn && restored.length > HISTORY_AFTER_END_ROWS) {
 		setHistoryHeld(true)
 		setTimeout(() => setHistoryHeld(false), HISTORY_AFTER_END_MS)
@@ -2405,7 +2405,7 @@ export async function startFreshConversationIn(
 			await printLiveRowsBeforeClear()
 			settleAllRef.current = false
 			setMessages([])
-			resetTranscript()
+			resetTranscript({ closeSidePane: true })
 		}
 		if (handoverPrompt) {
 			pushMessage(

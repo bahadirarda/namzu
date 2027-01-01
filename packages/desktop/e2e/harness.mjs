@@ -1,7 +1,7 @@
 // Real-Electron harness for Namzu Desktop. No paid model, no owner data:
 // a frozen copy of dist/, a temp userData, a temp NAMZU_HOME and a temp HOME,
 // the real CLI host (packages/cli/dist) and a scripted local model server.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
 	cpSync,
 	mkdirSync,
@@ -122,7 +122,8 @@ export async function createWorld(opts = {}) {
 	return world;
 }
 
-export async function launch(world) {
+/** The program, arguments and environment the app of this world is started with. */
+function startOf(world) {
 	const appDir = freezeApp(world.root);
 	// The strip of conversation tabs is off by default now. The flows written for the strip keep it
 	// on unless the world says `tabs: "hidden"`, which is the default a new person gets.
@@ -174,13 +175,25 @@ export async function launch(world) {
 	delete env.WSL_DISTRO_NAME;
 	delete env.WSL_INTEROP;
 	// On a Mac the windows stay unseen and never active (mac-quiet.mjs).
-	const app = await _electron.launch(
-		quietLaunch({
-			executablePath: require("electron"),
-			args: [...(world.mainPreload ? ["-r", world.mainPreload] : []), appDir, `--user-data-dir=${world.userData}`, "--no-sandbox", ...(world.electronArgs ?? [])],
-			env,
-		}, world.pathPrefix),
-	);
+	return quietLaunch({
+		executablePath: require("electron"),
+		args: [...(world.mainPreload ? ["-r", world.mainPreload] : []), appDir, `--user-data-dir=${world.userData}`, "--no-sandbox", ...(world.electronArgs ?? [])],
+		env,
+	}, world.pathPrefix);
+}
+
+/**
+ * Starts the app as the system does: a process nobody drives. For a start that hands over to another one.
+ * Playwright ends the whole process group of a launch that came to nothing, and the helper that is about
+ * to make the other start is still in it.
+ */
+export function startAlone(world) {
+	const { executablePath, args, env } = startOf(world);
+	return spawn(executablePath, args, { env, detached: true, stdio: "ignore" });
+}
+
+export async function launch(world) {
+	const app = await _electron.launch(startOf(world));
 	world.app = app;
 	collectLogs(world);
 	await app.evaluate(({ dialog }, project) => {

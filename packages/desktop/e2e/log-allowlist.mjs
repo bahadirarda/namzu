@@ -156,6 +156,13 @@ export const ALLOWED = [
 	},
 	{
 		source: "main",
+		files: ["second-start.test.mjs"],
+		pattern: /Error sending from webContents:\s+Error: Render frame was disposed before WebFrameMain could be accessed/,
+		reason:
+			"The flow of a quit that fails ends the window's page on purpose while the quit works; Electron says so when the app still tells that page something before it hears that the page is gone.",
+	},
+	{
+		source: "main",
 		files: ["ux-agent-pane.test.mjs", "browser-offline-page.test.mjs", "ux-agent-pane-chain.test.mjs"],
 		pattern: /ERROR:mojo\/public\/cpp\/bindings\/lib\/interface_endpoint_client\.cc:\d+\] Message 2 rejected by interface blink\.mojom\.Widget$/,
 		reason:

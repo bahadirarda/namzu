@@ -139,7 +139,7 @@ export async function doForkIn(app: DoForkScope, title?: string) {
 		// The copy's own history: the original's messages name ids the copy's
 		// log never gave out, and the next send would be refused.
 		modelHistoryRef.current = forked.messages
-		resetTranscript()
+		resetTranscript({ closeSidePane: true })
 		setMessages((previous) => previous.filter((message) => !message.sourceDelivery))
 		sourceDeliveryPollRef.current()
 		resetConversationActivity()
@@ -401,7 +401,7 @@ export async function forkBeforePromptIn(app: ForkBeforePromptScope, target: Edi
 
 		await printLiveRowsBeforeClear()
 		settleAllRef.current = false
-		resetTranscript()
+		resetTranscript({ closeSidePane: true })
 		setMessages(
 			projectConversation(forked.messages, nextId, readablePrefix, {
 				trail: trailFromRecords(journalOf(forked.messages)),

@@ -114,6 +114,27 @@ export const ACTIONS = [
 		help: 'Open your presets, keeping the draft',
 	}),
 	action({
+		id: 'pane:files',
+		context: 'Chat',
+		group: 'Conversation',
+		keys: ['ctrl+x t'],
+		help: 'List the files named in the conversation, to read one beside it (fullscreen mode)',
+	}),
+	action({
+		id: 'pane:focus',
+		context: 'Chat',
+		group: 'Conversation',
+		keys: ['ctrl+x tab'],
+		help: 'Move between the message box and the file beside it (fullscreen mode)',
+	}),
+	action({
+		id: 'pane:close',
+		context: 'Chat',
+		group: 'Conversation',
+		keys: ['ctrl+x x'],
+		help: 'Close the file beside the conversation (fullscreen mode)',
+	}),
+	action({
 		id: 'chat:cancel',
 		context: 'Chat',
 		group: 'Conversation',

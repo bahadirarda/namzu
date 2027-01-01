@@ -220,12 +220,16 @@ export function useRightClickPaste(options: {
 	readonly selected: () => boolean
 	/** Set by the message box while it can take a paste. */
 	readonly target: { readonly current: (() => void) | null }
+	/** The click is a paste: whatever has the keyboard gives it to the message box. */
+	readonly onPaste?: () => void
 }): void {
 	const latest = useRef(options)
 	latest.current = options
 	const clicked = useCallback(() => {
-		const { on, selected, target } = latest.current
-		if (on && !selected()) target.current?.()
+		const { on, selected, target, onPaste } = latest.current
+		if (!on || selected() || !target.current) return
+		onPaste?.()
+		target.current()
 	}, [])
 	const { subscribe } = options
 	useEffect(() => subscribe?.(clicked), [subscribe, clicked])

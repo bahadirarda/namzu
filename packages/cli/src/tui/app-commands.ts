@@ -1961,7 +1961,7 @@ export function handleSubmitIn(
 				void printLiveRowsBeforeClear().then(() => {
 					settleAllRef.current = false
 					setMessages([])
-					resetTranscript()
+					resetTranscript({ closeSidePane: true })
 				})
 				return
 			case 'composer-draft':

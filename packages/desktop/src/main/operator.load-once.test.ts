@@ -77,6 +77,7 @@ it('joins a load that finished while the second caller was still reading the fol
 				: Promise.resolve([]),
 		record: async () => {},
 		forget: () => {},
+		recorded: () => undefined,
 	}
 	const { owner, projectId, id, log } = await saved('once', guard)
 	armed = true

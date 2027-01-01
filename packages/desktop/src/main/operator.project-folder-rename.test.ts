@@ -1,13 +1,15 @@
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureProject, slugForCwd } from '@namzu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { DesktopEvent } from '../shared/protocol.js'
+import { canonicalFolder } from './folder-access.js'
 import { Operator } from './operator.js'
 import { ProjectNameStore } from './project-names.js'
 import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
 import { tmpRoot } from './test-temp-root.js'
+import { TrustedFolderStore, createFolderTrustGuard } from './trusted-folders.js'
 
 const owners: Operator[] = []
 const directories: string[] = []
@@ -25,6 +27,9 @@ async function setup(
 		rename?: (from: string, to: string) => Promise<void>
 		saveListFails?: number
 		journal?: { begin(entry: { from: string; to: string; name: string }): void; end(): void }
+		/** Keeps the record of each trusted folder's automatic settings, as the app does. */
+		guarded?: boolean
+		env?: NodeJS.ProcessEnv
 	} = {},
 ) {
 	const root = tmpRoot('namzu-folder-rename-')
@@ -38,18 +43,25 @@ async function setup(
 	const saved: string[][] = []
 	let failures = options.saveListFails ?? 0
 	const events: DesktopEvent[] = []
+	const trustedFolders = new TrustedFolderStore(join(root, 'trusted-folders.json'))
 	const owner: Operator = new Operator(
 		{
 			program: process.execPath,
 			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
-			env: { ...process.env },
+			env: { ...process.env, ...options.env },
 		},
 		(event) => events.push(event),
 		root,
 		undefined,
 		undefined,
 		undefined,
-		undefined,
+		options.guarded
+			? createFolderTrustGuard({
+					store: trustedFolders,
+					enabled: () => true,
+					canonical: canonicalFolder,
+				})
+			: undefined,
 		{
 			projectNames: names,
 			projectFolders: {
@@ -69,7 +81,7 @@ async function setup(
 		},
 	)
 	owners.push(owner)
-	return { owner, root, namzuParent, home, names, origins, saved, events }
+	return { owner, root, namzuParent, home, names, origins, saved, events, trustedFolders }
 }
 
 async function namzuProject(env: Awaited<ReturnType<typeof setup>>, folder = 'New project') {
@@ -244,4 +256,83 @@ describe('renameProjectAndFolder', () => {
 		expect(renamed.path).toBe(path)
 		expect((await stat(path)).isDirectory()).toBe(true)
 	})
+})
+
+describe('the trust of a renamed project', () => {
+	const SETTINGS = 'namzu.config.json'
+	const rules = (bash: string) => JSON.stringify({ permissions: { bash } })
+
+	/** A trusted project with settings, whose folder `meanwhile` works on as it is renamed. */
+	async function renamedWhile(
+		meanwhile: (target: string) => Promise<void>,
+		engineTrusts = true,
+		folder = 'New project',
+	) {
+		const marker = tmpRoot('namzu-folder-rename-engine-')
+		directories.push(marker)
+		const env = await setup({
+			guarded: true,
+			env: engineTrusts ? {} : { FIXTURE_UNTRUSTED_FILE: marker },
+			rename: async (from, to) => {
+				await rename(from, to)
+				await meanwhile(to)
+			},
+		})
+		const path = join(env.namzuParent, folder)
+		await mkdir(path)
+		await writeFile(join(path, SETTINGS), rules('ask'))
+		env.origins.add(path)
+		const project = await env.owner.openProject(path)
+		if (!project.trusted) await env.owner.trust(project.id)
+		const renamed = await env.owner.renameProjectAndFolder(project.id, 'Trip')
+		return { env, path, project, renamed, target: join(env.namzuParent, 'Trip') }
+	}
+
+	it.each([
+		['the engine trusts by itself', true],
+		['the engine is told to trust', false],
+	])('goes along with a folder nobody touched, which %s', async (_what, engineTrusts) => {
+		const { env, path, renamed, target } = await renamedWhile(async () => undefined, engineTrusts)
+		expect(renamed).toMatchObject({ path: target, trusted: true, folderRenamed: true })
+		expect(renamed.settingsChanged).toBeUndefined()
+		expect(env.trustedFolders.get(target)?.parts).toHaveProperty('config:permissions')
+		expect(env.trustedFolders.get(path)).toBeUndefined()
+	})
+
+	it('is kept when only the letter case of the name changes', async () => {
+		const { env, renamed, target } = await renamedWhile(async () => undefined, true, 'trip')
+		expect(renamed).toMatchObject({ path: target, trusted: true, folderRenamed: true })
+		expect(env.trustedFolders.get(target)?.parts).toHaveProperty('config:permissions')
+	})
+
+	it.each([
+		['the engine trusts by itself', true],
+		['the engine is told to trust', false],
+	])(
+		'is asked about again under the new name after a change, where %s',
+		async (_what, engineTrusts) => {
+			const { env, path, project, renamed, target } = await renamedWhile(
+				(folder) => writeFile(join(folder, SETTINGS), rules('allow')),
+				engineTrusts,
+			)
+			const changed = {
+				id: project.id,
+				name: 'Trip',
+				path: target,
+				status: 'ready',
+				trusted: false,
+				settingsChanged: ['permission rules changed'],
+			}
+			expect(renamed).toMatchObject({ ...changed, folderRenamed: true })
+			expect(env.owner.listProjects()).toMatchObject([changed])
+			expect(env.events.filter((event) => event.kind === 'connection').at(-1)).toMatchObject({
+				project: changed,
+			})
+			// The rename stands, and the yes that follows covers the folder as it is now.
+			await expect(stat(path)).rejects.toThrow()
+			await expect(env.owner.newConversation(project.id)).rejects.toThrow(/trust/i)
+			expect((await env.owner.trust(project.id)).trusted).toBe(true)
+			await expect(env.owner.newConversation(project.id)).resolves.toBeDefined()
+		},
+	)
 })

@@ -253,6 +253,7 @@ import {
 	sameExistingFolder,
 } from './folder-access.js'
 import { FolderAccess } from './folder-access.js'
+import { folderFingerprint } from './folder-fingerprint.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
 import { type FolderPickerKind, createFolderPicker } from './folder-picker.js'
 import { FrontFirst, type HeardInput, isPress } from './front-first.js'
@@ -427,11 +428,20 @@ import { runShutdown } from './shutdown-sequence.js'
 import { SidebarArrangementStore } from './sidebar-arrangement-store.js'
 import { SidebarSnapshotStore } from './sidebar-snapshot-store.js'
 import {
+	ASK_END_OLD_FLAG,
 	answeredSince,
+	askAboutOldInstance,
+	clearClosing,
+	closingLastMs,
+	closingUndecidedMs,
+	closingWorkMs,
 	findOwnAppProcesses,
 	handleRefusedLaunch,
+	instanceClosing,
 	killProcess,
+	noteClosing,
 	noteSecondLaunchAnswered,
+	waitForClosing,
 } from './single-instance.js'
 import { createSkillPathRegistry } from './skill-paths.js'
 import { SleepGuard } from './sleep-guard.js'
@@ -589,41 +599,38 @@ if (isSelfCheck(process.argv)) {
 
 // One operator owns this profile's sessions and persistent view metadata.
 // Additional native views are created only through the authenticated workspace API.
-const launchedAt = Date.now()
-if (!app.requestSingleInstanceLock()) {
-	// A second launch does nothing visible unless the running instance answers; a stale or hung
-	// one is offered to the person to end. The module stops here and never starts a second app.
-	const refusedLog = new DesktopDiagnostics(app.getPath('userData'))
-	await handleRefusedLaunch({
-		userData: app.getPath('userData'),
-		record: (event) => refusedLog.record(event),
-		now: Date.now,
-		launchedAt,
-		sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
-		answered: (since) => answeredSince(app.getPath('userData'), since),
-		askEndOld: async () => {
-			await app.whenReady()
-			return (
-				(
-					await dialog.showMessageBox({
-						type: 'question',
-						buttons: [brandWords('End the old Namzu and start'), 'Cancel'],
-						defaultId: 0,
-						cancelId: 1,
-						title: brandName(),
-						message: brandWords('Namzu is already running but not responding.'),
-						detail: brandWords(
-							'Ending it closes the old Namzu process of this account so a new one can start. Unsaved typing in it is lost.',
-						),
-					})
-				).response === 0
-			)
-		},
+/** Starts this app again once this process has ended, with the arguments it was given. */
+const startAgain = (...extra: string[]): void =>
+	app.relaunch({
+		args: [...process.argv.slice(1).filter((arg) => arg !== ASK_END_OLD_FLAG), ...extra],
+	})
+const sleepFor = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms))
+// The launch a refused one hands its question to. It shows that question and nothing else, and does
+// not take the lock unless the old instance is gone. The module stops here.
+if (process.argv.includes(ASK_END_OLD_FLAG)) {
+	await app.whenReady()
+	await askAboutOldInstance({
+		record: (event) => new DesktopDiagnostics(app.getPath('userData')).record(event),
+		sleep: sleepFor,
+		askEndOld: async () =>
+			(
+				await dialog.showMessageBox({
+					type: 'question',
+					buttons: [brandWords('End the old Namzu and start'), 'Cancel'],
+					defaultId: 0,
+					cancelId: 1,
+					title: brandName(),
+					message: brandWords('Namzu is already running but not responding.'),
+					detail: brandWords(
+						'Ending it closes the old Namzu process of this account so a new one can start. Unsaved typing in it is lost.',
+					),
+				})
+			).response === 0,
 		findOthers: () =>
 			findOwnAppProcesses({
 				platform: process.platform,
 				execPath: process.execPath,
-				ownPid: process.pid,
+				ownPids: [process.pid, ...app.getAppMetrics().map(({ pid }) => pid)],
 				userName:
 					process.platform === 'win32'
 						? `${process.env.USERDOMAIN ?? ''}\\${process.env.USERNAME ?? ''}`
@@ -631,7 +638,37 @@ if (!app.requestSingleInstanceLock()) {
 				packaged: app.isPackaged,
 			}),
 		kill: (pid) => killProcess(pid, process.platform),
-		relaunch: () => app.relaunch(),
+		takeLock: () => app.requestSingleInstanceLock(),
+		startAgain,
+		exit: (code) => app.exit(code),
+	})
+	await new Promise<never>(() => undefined)
+}
+// Started right after a quit: the old process ends first, and nothing is shown meanwhile.
+const instanceIsClosing = () => instanceClosing(app.getPath('userData'))
+const waitedForClosing = await waitForClosing({
+	closing: instanceIsClosing,
+	now: Date.now,
+	sleep: sleepFor,
+})
+if (waitedForClosing !== undefined)
+	new DesktopDiagnostics(app.getPath('userData')).record('second_launch_waited', {
+		durationMs: waitedForClosing,
+	})
+const launchedAt = Date.now()
+if (!app.requestSingleInstanceLock()) {
+	// A second launch does nothing visible itself: the running instance answers, or another launch
+	// goes on from here. The module stops here and never starts a second app.
+	const refusedLog = new DesktopDiagnostics(app.getPath('userData'))
+	await handleRefusedLaunch({
+		record: (event) => refusedLog.record(event),
+		now: Date.now,
+		launchedAt,
+		sleep: sleepFor,
+		answered: (since) => answeredSince(app.getPath('userData'), since),
+		closing: instanceIsClosing,
+		takeLock: () => app.requestSingleInstanceLock(),
+		startAgain: (what) => startAgain(...(what === 'question' ? [ASK_END_OLD_FLAG] : [])),
 		exit: (code) => app.exit(code),
 	})
 	await new Promise<never>(() => undefined)
@@ -914,11 +951,15 @@ function applyHeardAppearance(): void {
 	}
 }
 const windowScrims = new WeakMap<BrowserWindow, number>()
+/** What `viewedConversations` answered when a quit hid the windows. */
+let viewedAtQuit: ReadonlySet<string> | undefined
 /** The tabs a person can see now: the active tab of every shown, not minimised window. */
 let operatorReady = false
 /** Resolves once every saved chat is listed; some are added after the first window is up. */
 let savedChatsListed: Promise<void> = Promise.resolve()
 function viewedConversations(): ReadonlySet<string> {
+	// The windows a quit hides were on the screen until then: what ends with the app was seen.
+	if (viewedAtQuit) return viewedAtQuit
 	const open = new Map(windows.entries())
 	return viewedTabs(workspace.snapshot(), (windowId) => {
 		const window = open.get(windowId)
@@ -1093,9 +1134,21 @@ app.on('open-file', (event, path) => {
 const launchExtensionFile = extensionFileFromArgv(process.argv.slice(1))
 if (launchExtensionFile) openedExtensionFile.offer(launchExtensionFile)
 app.on('second-instance', (_event, argv, workingDirectory) => {
-	// Tell the refused launch someone is home; while quitting there is no window to show, so it
-	// stays unanswered and that launch offers to end this process.
-	if (!quitting && !stopped) noteSecondLaunchAnswered(app.getPath('userData'))
+	// A restart for an update brings the window by itself.
+	if (quitting && updates.state.status === 'installing') {
+		noteSecondLaunchAnswered(app.getPath('userData'))
+		return
+	}
+	// While quitting there is no window to show: that launch waits for this process to end and opens
+	// its own, with what it was given.
+	if (quitting || stopped) return
+	// A quit that may still be declined: it asks again in a moment.
+	if (quitUndecided()) {
+		noteClosing(app.getPath('userData'), closingUndecidedMs)
+		return
+	}
+	// Tell the refused launch someone is home.
+	noteSecondLaunchAnswered(app.getPath('userData'))
 	secondInstance(
 		argv,
 		CONTINUE_SETUP_FLAG,
@@ -1566,7 +1619,8 @@ if (noticeHook) {
 }
 // Built before the operator that reports to it; every callback reads its state only when called.
 const notices = new SystemNotices({
-	supported: () => noticeHook || Notification.isSupported(),
+	// The windows of an app that is quitting are hidden, so each thing that ends would be told.
+	supported: () => !quitting && (noticeHook || Notification.isSupported()),
 	windowFocused: () =>
 		windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused()),
 	inView: conversationInView,
@@ -6086,15 +6140,16 @@ function register(): void {
 		openProject: (path) => operator.openProject(path),
 		findProject: (id) => operator.listProjects().find((item) => item.id === id),
 		listProjects: () => operator.listProjects(),
-		trust: (id, approve) => operator.trust(id, approve),
+		trust: (id, approve, asked) => operator.trust(id, approve, asked),
+		lookAtSettings: folderFingerprint,
 		// What would start by itself comes from the engine's own reading of the folder; the
 		// dialog's parser answers only when the engine cannot.
 		inspectFolder: (path, signal) => inspectFolderWithHooks(path, folderHooks, signal),
 		// A folder the engine does not trust yet waits for the trust dialog before anything opens it.
 		alreadyTrusted: (path) => engineTrustList.trusts(path),
 		// After the person trusts it the row comes back at once and the engine starts behind it.
-		openTrusted: async (path, approve) => {
-			const opened = await operator.openCreatedProject(path, undefined, approve)
+		openTrusted: async (path, approve, asked) => {
+			const opened = await operator.openCreatedProject(path, undefined, approve, asked)
 			void opened.ready.then(
 				() => saveProjects(),
 				// The row stays, in its error state with Try again.
@@ -6882,7 +6937,7 @@ async function createWindow(
 			},
 		},
 		reload: () => {
-			if (window.isDestroyed()) return
+			if (window.isDestroyed() || quitting) return
 			if (!window.isVisible() && !window.isMinimized()) window.show()
 			void window.loadURL(page).catch(() => {
 				// A failed load reaches did-fail-load, which shows the card; nothing more to do here.
@@ -6892,7 +6947,7 @@ async function createWindow(
 			if (window.webContents.getURL().startsWith('data:text/html')) restartWithoutExtensions()
 		},
 		showCard: (cause) => {
-			if (window.isDestroyed()) return
+			if (window.isDestroyed() || quitting) return
 			const html = recoveryCardPage(cause, {
 				platform: process.platform,
 				appearance: heardAppearance,
@@ -6970,6 +7025,7 @@ async function createWindow(
 		}
 	})
 	window.once('ready-to-show', () => {
+		if (quitting) return
 		window.show()
 		recordOnce('window_shown')
 	})
@@ -7021,7 +7077,10 @@ async function createWindow(
 	window.on('resized', saveBounds)
 	window.on('moved', saveBounds)
 	// Whether the window was maximized or full screen comes back with it.
-	const saveMode = () => writeWindowMode(viewState, windowId, captureWindowMode(window))
+	const saveMode = () => {
+		// Hiding a full screen window at a quit takes it out of full screen: the person did not.
+		if (!quitting) writeWindowMode(viewState, windowId, captureWindowMode(window))
+	}
 	window.on('maximize', saveMode)
 	window.on('unmaximize', saveMode)
 	window.on('enter-full-screen', saveMode)
@@ -7966,13 +8025,15 @@ async function saveUnsaved(targets: readonly BrowserWindow[]): Promise<boolean> 
 		Array.isArray(answer) ? (answer as string[]) : ['A window didn’t finish saving'],
 	)
 	if (!left.length) return true
-	await dialog.showMessageBox({
-		type: 'warning',
-		message: 'Some of your work couldn’t be saved.',
-		detail: `${left.map((item) => `• ${item}`).join('\n')}\n\nNamzu stayed open so you can look.`,
-		buttons: ['OK'],
-		noLink: true,
-	})
+	await replyGuard.show(() =>
+		dialog.showMessageBox({
+			type: 'warning',
+			message: 'Some of your work couldn’t be saved.',
+			detail: `${left.map((item) => `• ${item}`).join('\n')}\n\nNamzu stayed open so you can look.`,
+			buttons: ['OK'],
+			noLink: true,
+		}),
+	)
 	return false
 }
 /** Everything a quit would stop, and everything it would lose. */
@@ -8041,6 +8102,31 @@ function mayQuit(): Promise<boolean> {
 		})
 	return quitAsking
 }
+/** A quit is under way that may still come to nothing: what it would lose is looked at, or the last window closes. */
+function quitUndecided(): boolean {
+	if (quitAsking && !replyGuard.questionOpen) return true
+	return closeTimers.size > 0 && !staysRunningWithoutWindows() && windows.entries().length <= 1
+}
+/** Takes every window off the screen; answers the way back for the quit that did not happen. */
+function hideWindows(): () => void {
+	const open = BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed())
+	const shown = open.filter((window) => window.isVisible() || window.isMinimized())
+	try {
+		viewedAtQuit = viewedConversations()
+	} catch (error) {
+		diagnostics.record('ipc_failed', { operation: 'conversationUnread', error })
+	}
+	for (const window of open) window.hide()
+	return () => {
+		viewedAtQuit = undefined
+		for (const window of shown) if (!window.isDestroyed()) window.show()
+		const main = windows.entries().flatMap(([, window]) => (window.isDestroyed() ? [] : [window]))
+		// A page that ended during the quit was not loaded again.
+		for (const window of main) if (window.webContents.isCrashed()) window.webContents.reload()
+		// A window that was still opening was not on the screen yet.
+		if (main.length && !main.some((window) => shown.includes(window))) bringMainWindow()
+	}
+}
 /** Whether a window may close while the app stays: its tabs move on, what only its page holds does not. */
 async function mayCloseWindow(window: BrowserWindow): Promise<boolean> {
 	const unsaved = await unsavedIn(window)
@@ -8096,6 +8182,10 @@ function shutdown(forUpdate = false): Promise<void> {
 	recordOnce('quit_requested')
 	if (shutdownRun) return shutdownRun
 	quitting = true
+	// The person sees the app gone at once; the rest is done unseen, and a launch from now on waits
+	// for this process to end. A restart for an update keeps its window, which says what is going on.
+	const bringWindowsBack = forUpdate ? undefined : hideWindows()
+	if (!forUpdate) noteClosing(app.getPath('userData'), closingWorkMs)
 	// What still waits goes on, to find that the app is closing.
 	frontFirst.release()
 	sleepGuard.close()
@@ -8157,6 +8247,11 @@ function shutdown(forUpdate = false): Promise<void> {
 		})
 		.catch((error: unknown) => {
 			quitting = false
+			// What was agreed to was this quit: the next one asks again.
+			quitCleared = false
+			replyGuard.takeBack()
+			clearClosing(app.getPath('userData'))
+			bringWindowsBack?.()
 			throw error
 		})
 		.finally(() => {
@@ -8179,11 +8274,12 @@ function restartSafely(): void {
 			app.exit(0)
 		})
 		.catch((error: unknown) => {
-			replyGuard.takeBack()
 			diagnostics.record('shutdown_failed', { error })
 			dialog.showErrorBox(brandWords('Namzu couldn’t restart'), nativeFailureBody(error, 'stop'))
 		})
 }
+// The very last thing the app does itself; its process ends a moment later.
+app.on('quit', () => noteClosing(app.getPath('userData'), closingLastMs))
 app.on('before-quit', (event) => {
 	if (stopped) return
 	event.preventDefault()

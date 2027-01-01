@@ -102,6 +102,7 @@ import { presetProblem } from './presets.js'
 import { optionsFor } from './rewind.js'
 import { EFFORT_LIST_HINTS, modelPanelHints } from './scope-choice.js'
 import { SecretPrompt } from './secret-prompt.js'
+import { PANE_GAP, paneColumns } from './side-pane/side-pane.js'
 import { listedCommands } from './slashCommands.js'
 import { StatusLineRows } from './status-line/StatusLineRows.js'
 import { CLOSING_GLYPH } from './system-rows.js'
@@ -320,6 +321,7 @@ type AppScreenScope = Pick<
 	| 'notices'
 	| 'showPointerNote'
 	| 'fullscreenLinks'
+	| 'sidePane'
 	| 'clearComposerRef'
 	| 'goalActivation'
 	| 'goalStatus'
@@ -460,7 +462,7 @@ export function appScreen(app: AppScreenScope) {
 	const { finishQuestionDialog, loadModelArguments, handleSubmitRef, handleSubmit } = app
 	const { promptSuggestion, updateNotice, handleTypedCredential, handlePickerSubmit } = app
 	const { handlePickerAuto, handlePickerCancel, clickPermissionAnswer, sideChatActive } = app
-	const { teamRail, liveSubagents, liveWorkflows } = app
+	const { teamRail, liveSubagents, liveWorkflows, sidePane } = app
 
 	const closingWait = closingWaitRef.current
 	const backgroundWaitText =
@@ -601,6 +603,21 @@ export function appScreen(app: AppScreenScope) {
 		phase === 'unarchive' ||
 		phase === 'edit' ||
 		phase === 'picker'
+	// The pane stands aside for whatever needs the screen or the message box's place.
+	const panePlace = sidePane.place(
+		terminal.columns,
+		phase === 'ready' &&
+			!lifecycleOwnsViewport &&
+			!dialogShowing &&
+			!providerSetup &&
+			!aside.expanded &&
+			externalEditorRequest === null,
+		!sideChatActive,
+	)
+	const paneHasKeys = panePlace !== 'away' && sidePane.state?.focused === true && !sideChatActive
+	const screenColumns = Math.max(4, terminal.columns - SCREEN_MARGIN)
+	const paneWidth = panePlace === 'over' ? screenColumns : paneColumns(terminal.columns)
+	const PaneView = panePlace === 'away' ? undefined : sidePane.state?.View
 	// What the footer's right end says, in order: the exit reminder, an
 	// immediate notice (it covers the pause and phase hints for its few
 	// seconds), the pause and phase hints, then a lower-priority notice (the
@@ -625,7 +642,7 @@ export function appScreen(app: AppScreenScope) {
 							? 'starting a fresh conversation — input is paused'
 							: compacting
 								? 'compacting conversation — input is paused'
-								: boxOwnsKeys
+								: boxOwnsKeys || paneHasKeys
 									? undefined
 									: handoffPark && phase === 'ready' && state === 'idle' && !composerHasDraft
 										? handoffPark.spentAllowance
@@ -696,10 +713,17 @@ export function appScreen(app: AppScreenScope) {
 		}
 		handleSubmit(line, undefined, 'submit', { source: 'keybinding' })
 	}
+	// A click below the conversation is outside the side pane, which gives the keyboard back.
+	const outsidePane =
+		<Args extends unknown[]>(act: (...args: Args) => void) =>
+		(...args: Args) => {
+			sidePane.focus(false)
+			act(...args)
+		}
 	const footerClicks = {
-		mode: () => cyclePermissionMode(),
-		effort: () => openFooterChooser('/effort'),
-		model: () => openFooterChooser('/model'),
+		mode: outsidePane(() => cyclePermissionMode()),
+		effort: outsidePane(() => openFooterChooser('/effort')),
+		model: outsidePane(() => openFooterChooser('/model')),
 	}
 	const showComposerSurface =
 		!providerSetup &&
@@ -841,53 +865,82 @@ export function appScreen(app: AppScreenScope) {
 					{/* Keep the Static owner mounted through startup pickers. Removing its
 				    ancestor frees Yoga memory that Ink still references during its final flush. */}
 					{fullscreen ? (
-						<FullscreenTranscript
-							pictures={pictures}
-							messages={finalized}
-							pending={messages.find((m) => m.pending) ?? null}
-							pendingAt={pendingAt}
-							columns={Math.max(4, terminal.columns - SCREEN_MARGIN)}
-							maxRows={Math.max(3, terminal.rows - 1)}
-							hidden={lifecycleOwnsViewport && !conversationStaysUnderPane}
-							inert={readingScreen}
-							yielded={readingScreen}
-							keysActive={
-								phase === 'ready' &&
-								permission === null &&
-								scheduleReviewPrompt === null &&
-								choicePicker === null &&
-								copyPicker === null &&
-								textPrompt === null &&
-								questionDialog === null &&
-								externalEditorRequest === null &&
-								!lifecycleOwnsViewport
-							}
-							homeEndActive={!composerHasDraft}
-							keyTaken={(input) => input === '?' && composerQuestionMarkRef.current()}
-							subscribeWheel={fullscreen.subscribeWheel}
-							{...(fullscreen.subscribePointer
-								? { subscribePointer: fullscreen.subscribePointer, copy: copyFullscreenSelection }
-								: {})}
-							copyOnSelect={fullscreen.copyOnSelect !== false}
-							links={fullscreenLinks}
-							hyperlinks={hyperlinks}
-							onNote={showPointerNote}
-							{...(fullscreen.wheelRows !== undefined ? { wheelRows: fullscreen.wheelRows } : {})}
-							{...(fullscreen.wheelAccel !== undefined
-								? { wheelAccel: fullscreen.wheelAccel }
-								: {})}
-							onSearchChange={setFullscreenSearching}
-							control={fullscreenControl}
-							header={
-								transcriptOwned ? (
-									<BrandHeader
-										version={ctx.version}
-										permissionMode={displayedPermissionMode}
-										cwd={ctx.cwd}
+						// The conversation, and the side pane right of it or over it.
+						<Box
+							flexDirection="row"
+							flexShrink={1}
+							flexBasis={0}
+							overflowY="hidden"
+							{...(readingScreen ? { flexGrow: 0, height: 0 } : { flexGrow: 1 })}
+						>
+							<FullscreenTranscript
+								pictures={pictures}
+								messages={finalized}
+								pending={messages.find((m) => m.pending) ?? null}
+								pendingAt={pendingAt}
+								columns={
+									panePlace === 'beside' ? screenColumns - paneWidth - PANE_GAP : screenColumns
+								}
+								maxRows={Math.max(3, terminal.rows - 1)}
+								hidden={lifecycleOwnsViewport && !conversationStaysUnderPane}
+								inert={readingScreen || panePlace === 'over'}
+								yielded={readingScreen || panePlace === 'over'}
+								keysActive={
+									phase === 'ready' &&
+									permission === null &&
+									scheduleReviewPrompt === null &&
+									choicePicker === null &&
+									copyPicker === null &&
+									textPrompt === null &&
+									questionDialog === null &&
+									externalEditorRequest === null &&
+									!lifecycleOwnsViewport
+								}
+								homeEndActive={!composerHasDraft}
+								keyElsewhere={sidePane.takes}
+								// The key that takes the keyboard back from the side pane may be the end of a chord.
+								keyTaken={(input) =>
+									paneHasKeys || (input === '?' && composerQuestionMarkRef.current())
+								}
+								subscribeWheel={sidePane.subscribeWheel ?? fullscreen.subscribeWheel}
+								{...(sidePane.subscribePointer
+									? { subscribePointer: sidePane.subscribePointer, copy: copyFullscreenSelection }
+									: {})}
+								copyOnSelect={fullscreen.copyOnSelect !== false}
+								links={sidePane.links}
+								hyperlinks={hyperlinks}
+								onNote={showPointerNote}
+								{...(fullscreen.wheelRows !== undefined ? { wheelRows: fullscreen.wheelRows } : {})}
+								{...(fullscreen.wheelAccel !== undefined
+									? { wheelAccel: fullscreen.wheelAccel }
+									: {})}
+								onSearchChange={setFullscreenSearching}
+								control={fullscreenControl}
+								header={
+									transcriptOwned ? (
+										<BrandHeader
+											version={ctx.version}
+											permissionMode={displayedPermissionMode}
+											cwd={ctx.cwd}
+										/>
+									) : undefined
+								}
+							/>
+							{PaneView ? (
+								<>
+									{panePlace === 'beside' ? <Box width={PANE_GAP} flexShrink={0} /> : null}
+									<PaneView
+										pane={sidePane}
+										columns={paneWidth}
+										maxRows={Math.max(3, terminal.rows - 1)}
+										active={paneHasKeys}
+										{...(fullscreen.wheelRows !== undefined
+											? { wheelRows: fullscreen.wheelRows }
+											: {})}
 									/>
-								) : undefined
-							}
-						/>
+								</>
+							) : null}
+						</Box>
 					) : (
 						<TranscriptFrame>
 							<Transcript
@@ -1732,6 +1785,8 @@ export function appScreen(app: AppScreenScope) {
 										onBackgroundCommand={backgroundRunningCommand}
 										onStopAllAgents={requestStopAllAgents}
 										railFocused={railFocus !== null}
+										keyTaken={sidePane.takes}
+										onPane={sidePane.request}
 										userCommands={userCommands}
 										commandUses={commandUses}
 										slashServers={session?.mcpConnected.map(({ name }) => name) ?? []}
@@ -1807,6 +1862,7 @@ export function appScreen(app: AppScreenScope) {
 									: null
 							}
 							dialogOpen={boxOwnsKeys}
+							escTaken={paneHasKeys}
 							{...(vimIndicator && showComposerSurface && !boxOwnsKeys
 								? { vimMode: vimIndicator.mode }
 								: {})}
@@ -1828,7 +1884,10 @@ export function appScreen(app: AppScreenScope) {
 							workflowCount={leftOffersAgents || leftOpensAgentsScreen ? runningWorkflowCount : 0}
 							offerAgentsScreen={leftOpensAgentsScreen}
 							canManage={
-								footerKeysLive && railFocus === null && (runningShellCount > 0 || railHasRows)
+								footerKeysLive &&
+								!paneHasKeys &&
+								railFocus === null &&
+								(runningShellCount > 0 || railHasRows)
 							}
 							shellsSelected={railFocus === SHELLS_FOCUS}
 							{...(tasks.length > 0 && showComposerSurface && !childSurfaceOpen
@@ -1875,7 +1934,7 @@ export function appScreen(app: AppScreenScope) {
 							viewingId={viewingAgent?.viewId ?? null}
 							// While a permission dialog owns the keys the rows are drawn compact and are not
 							// click targets: a click must not queue a view that opens once the dialog resolves.
-							{...(permission === null ? { onActivateRow: activateRailRow } : {})}
+							{...(permission === null ? { onActivateRow: outsidePane(activateRailRow) } : {})}
 							{...(railFocus !== null && railFocus !== SHELLS_FOCUS
 								? {
 										selectedIndex:

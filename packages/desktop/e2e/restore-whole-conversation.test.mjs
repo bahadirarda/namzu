@@ -3,7 +3,8 @@
 // selected meanwhile stays where it is when it has been.
 // Run: pnpm --filter @namzu/desktop build && node --test e2e/restore-whole-conversation.test.mjs
 import assert from "node:assert/strict";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, historySeenBy, launch, openProject, relaunch, send } from "./harness.mjs";
@@ -16,10 +17,14 @@ const opened = (w) => expect(transcript(w)).toHaveAttribute("data-history-state"
 const LINES = Array.from({ length: 400 }, (_, i) => `Line ${i} of a long answer.`);
 const LAST = "The very last line.";
 
-/** A start whose conversation is read, and is not told that it takes a message until `ready`. */
-async function readNotReady() {
+/**
+ * A start whose conversation is read, and is not told that it takes a message until `ready`. With
+ * `connecting`, the engine does not answer for the project until `connect` either.
+ */
+async function readNotReady({ seed, connecting = false } = {}) {
 	const world = await createWorld({
 		tabs: "hidden",
+		seed,
 		mainPreload: HOLD_READY,
 		rules: [
 			{ match: /early words/, steps: [{ text: "beta answer" }] },
@@ -34,9 +39,21 @@ async function readNotReady() {
 	await expect(world.page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: T });
 	const id = await box(world).getAttribute("data-draft-owner");
 	world.env = { ...world.env, NAMZU_E2E_HOLD_READY: "1" };
+	const gates = join(world.root, "gates");
+	const held = join(gates, "project.connect.hold");
+	if (connecting) {
+		mkdirSync(gates, { recursive: true });
+		writeFileSync(held, "");
+		world.env.NAMZU_E2E_GATE_DIR = gates;
+	}
 	await relaunch(world);
-	await expect(transcript(world)).toHaveAttribute("data-history-state", "early", { timeout: T });
-	return { world, id, ready: () => world.app.evaluate(() => globalThis.__release("readyConversation")) };
+	if (!connecting) await expect(transcript(world)).toHaveAttribute("data-history-state", "early", { timeout: T });
+	return {
+		world,
+		id,
+		connect: () => rmSync(held),
+		ready: () => world.app.evaluate(() => globalThis.__release("readyConversation")),
+	};
 }
 
 test("the whole conversation is on screen before it takes a message", { timeout: 300000 }, async () => {
@@ -64,6 +81,57 @@ test("the whole conversation is on screen before it takes a message", { timeout:
 		assert.equal(asked.length, 1);
 		assert.equal(historySeenBy(asked[0], "early words").copies, 1);
 		assert.equal(historySeenBy(asked[0], "alpha question").copies, 1);
+		assert.deepEqual(world.faults, []);
+		failed = false;
+	} finally {
+		await dispose(world, { failed });
+	}
+});
+
+test("the engine is asked for its lists only once the conversation is back", { timeout: 300000 }, async () => {
+	const { world, ready } = await readNotReady();
+	let failed = true;
+	try {
+		const asked = () => world.app.evaluate(() => globalThis.__asked);
+		// What is asked of a project that is connected has been asked, and the conversation is not open yet.
+		await expect.poll(async () => (await asked()).includes("projectWorktreeBase"), { timeout: T }).toBe(true);
+		await ready();
+		await opened(world);
+		// The person's commands and skills for "/", and whether a command from a reply can be run here.
+		for (const name of ["listCommands", "terminalAvailability"]) {
+			await expect.poll(async () => (await asked()).includes(name), { timeout: T }).toBe(true);
+			const order = await asked();
+			assert.ok(order.indexOf("released readyConversation") < order.indexOf(name), `${name} came first: ${order.join(", ")}`);
+		}
+		assert.deepEqual(world.faults, []);
+		failed = false;
+	} finally {
+		await dispose(world, { failed });
+	}
+});
+
+test("a list opened with / meanwhile has the person's own commands once the project is connected", { timeout: 300000 }, async () => {
+	const { world, id, connect, ready } = await readNotReady({
+		connecting: true,
+		seed: ({ home }) => {
+			mkdirSync(join(home, "commands"), { recursive: true });
+			writeFileSync(join(home, "commands", "ship-it.md"), "Ship what is done.\n");
+		},
+	});
+	let failed = true;
+	try {
+		const rows = world.page.getByRole("listbox", { name: "Commands" }).getByRole("option");
+		await expect(box(world)).toBeFocused({ timeout: T });
+		await expect(box(world)).toHaveAttribute("data-draft-owner", id);
+		await world.page.keyboard.type("/");
+		await expect(rows.first()).toBeVisible({ timeout: T });
+		await expect(rows.filter({ hasText: "ship-it" })).toHaveCount(0);
+		connect();
+		await expect(rows.filter({ hasText: "ship-it" })).toBeVisible({ timeout: T });
+		await expect(transcript(world)).toHaveAttribute("data-history-state", "early");
+		await ready();
+		await opened(world);
+		await expect(rows.filter({ hasText: "ship-it" })).toBeVisible({ timeout: T });
 		assert.deepEqual(world.faults, []);
 		failed = false;
 	} finally {

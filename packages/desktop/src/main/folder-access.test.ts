@@ -507,3 +507,83 @@ describe('the trust dialog for a folder that is not trusted yet', () => {
 		await expect(access.admit('w2', trustCheck?.token)).rejects.toThrow(/expired/)
 	})
 })
+
+describe('what a yes to a folder holds for', () => {
+	/** Logs when the folder is looked at and read for the list, and what a yes hands on. */
+	function setup(found: string[], settingsChanged?: string[]) {
+		const log: string[] = []
+		const handed: unknown[] = []
+		let looks = 0
+		const project: ProjectView = {
+			id: 'k',
+			path: '/work/known',
+			name: 'known',
+			trusted: false,
+			status: 'ready',
+			...(settingsChanged ? { settingsChanged } : {}),
+		}
+		const access = new FolderAccess({
+			env: linux,
+			canonical: (path) => path,
+			alreadyTrusted: () => false,
+			lookAtSettings: async () => {
+				looks += 1
+				log.push('looked')
+				return { algo: 'sha256', digest: `look ${looks}`, parts: {} }
+			},
+			findSettings: async () => {
+				log.push('read')
+				return found.map((label) => ({ label, lines: [] }))
+			},
+			openProject: async () => {
+				throw new Error('must not open it before the answer')
+			},
+			openTrusted: async (_path, _approve, asked) => {
+				handed.push((await asked)?.digest)
+				return { ...project, trusted: true }
+			},
+			findProject: () => project,
+			trust: async (_id, _approve, asked) => {
+				handed.push((await asked)?.digest)
+				return { ...project, trusted: true }
+			},
+		})
+		return { access, log, handed }
+	}
+	it('a picked folder is looked at before it is read for the list, and that look goes with the yes', async () => {
+		const { access, log, handed } = setup(['hooks'])
+		const token = (await access.picked('w', '/work/new')).trustCheck?.token
+		await access.check('w', token)
+		await access.admit('w', token)
+		expect(log).toEqual(['looked', 'read'])
+		expect(handed).toEqual(['look 1'])
+	})
+	it('a folder read again for the same dialog is looked at again', async () => {
+		const { access, handed } = setup([])
+		const token = (await access.picked('w', '/work/new')).trustCheck?.token
+		await access.check('w', token)
+		await access.check('w', token)
+		await access.admit('w', token)
+		expect(handed).toEqual(['look 2'])
+	})
+	it('a drive or system folder, which is not read for the list, is looked at with its question', async () => {
+		const { access, log, handed } = setup([])
+		const token = (await access.picked('w', '/')).trustCheck?.token
+		expect((await access.check('w', token)).broadFolder).toBe('drive')
+		expect(log).toEqual(['looked'])
+		await access.admit('w', token)
+		expect(handed).toEqual(['look 1'])
+	})
+	it('a known folder is looked at before its question is made, whether or not it asks for a closer look', async () => {
+		const plain = setup([])
+		expect((await plain.access.confirm('w', 'k')).trusted).toBe(true)
+		expect(plain.log).toEqual(['looked', 'read'])
+		expect(plain.handed).toEqual(['look 1'])
+		const changed = setup(['hooks'], ['hooks changed'])
+		const token = (await changed.access.confirm('w', 'k')).riskySettings?.token
+		expect(changed.handed).toEqual([])
+		await changed.access.confirm('w', 'k', token)
+		expect(changed.log).toEqual(['looked', 'read'])
+		expect(changed.handed).toEqual(['look 1'])
+	})
+})

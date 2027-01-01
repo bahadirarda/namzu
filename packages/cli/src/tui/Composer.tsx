@@ -97,6 +97,7 @@ import { ComposerPictures } from './pictures/ComposerPictures.js'
 import { explainFailure } from './plain-failure.js'
 import { type PendingPaste, createPendingPaste, useClipboardPaste } from './right-click-paste.js'
 import { SHELL_BUSY_NOTICE, proseHistoryLine, shellEscapeCommand } from './shell-escape.js'
+import { type PaneRequest, paneRequestOf } from './side-pane/side-pane.js'
 import { type ArgumentMatches, matchSlashArguments } from './slash-argument-completion.js'
 import {
 	CLI_LOCAL_COMMANDS,
@@ -415,6 +416,10 @@ export interface ComposerProps {
 	readonly onBackgroundCommand?: () => boolean
 	/** ctrl+x ctrl+k: stop the background agents (the host arms and confirms). */
 	readonly onStopAllAgents?: () => void
+	/** Something beside the box has the keyboard for this key: the box lets it pass. */
+	readonly keyTaken?: (input: string, key: KeyEvent) => boolean
+	/** The side pane's keys; false when there was nothing to do and the key keeps its meaning. */
+	readonly onPane?: (what: PaneRequest) => boolean
 	/** The agents rail has the keyboard: the composer stays on screen, dim. */
 	readonly railFocused?: boolean
 	/** Shift+Tab. Absent means the key does nothing, which the composer footer then does not advertise. */
@@ -932,6 +937,8 @@ export function Composer({
 	onSendNow,
 	onBackgroundCommand,
 	onStopAllAgents,
+	keyTaken,
+	onPane,
 	railFocused = false,
 	onCycleMode,
 	triggers,
@@ -2241,6 +2248,11 @@ export function Composer({
 			// Hidden means the screen belongs to something else, so a keypress
 			// aimed at that must not also land here.
 			if (disabled || hidden) return
+			if (keyTaken?.(input, key)) {
+				// A key used up beside the box ends a chord, as any other key does.
+				sendNowChordRef.current = null
+				return
+			}
 			// While a right click's text is on its way, Enter and Tab would send what has not
 			// arrived; any other key is the person going on, and drops it.
 			if (rightPaste.pending()) {
@@ -2317,6 +2329,8 @@ export function Composer({
 				onStopAllAgents()
 				return
 			}
+			const ofPane = onPane && paneRequestOf(input, key, chordArmed)
+			if (ofPane && onPane(ofPane)) return
 			if (chordArmed && isChordAction('chat:externalEditor', input, key, chordArmed)) {
 				openExternalEditor(pressedKeyLabel('chat:externalEditor', input, key, true))
 				return

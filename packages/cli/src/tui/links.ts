@@ -3,7 +3,8 @@
  *
  * Pure where it can be: finding the links in a line is a function of the text and of which paths
  * exist; opening one goes through a host object, so a test can say what the machine has. A
- * plain click only explains how to open a link; ctrl-click (or alt-click, which some terminals
+ * plain click only explains how to open a link (a file's opens it beside the full-screen
+ * conversation, see `side-pane/`); ctrl-click (or alt-click, which some terminals
  * report where they take command-click) opens it. Nothing is ever run through a shell: a browser
  * gets its own opener (`open-browser.ts`) and an editor is started with an argument list.
  */
@@ -42,9 +43,12 @@ export interface LinkSpan {
 }
 
 const URL_PATTERN = /https?:\/\/[^\s<>"'` ]+/giu
-/** A file name with an extension, or a path with folders, then an optional `:line[:column]`. */
+/**
+ * A file name with an extension, or a path with folders, then an optional `:line[:column]`. A range
+ * of lines (`:60-70`) is named by its first.
+ */
 const PATH_PATTERN =
-	/(?<![\w/.@~:-])((?:\.{1,2}\/|\/)?(?:[\w@+.-]+\/)*[\w@+-][\w@+.-]*\.[A-Za-z][A-Za-z0-9]{0,7})(?::(\d{1,6})(?::(\d{1,6}))?)?(?![\w/@-])/gu
+	/(?<![\w/.@~:-])((?:\.{1,2}\/|\/)?(?:[\w@+.-]+\/)*[\w@+-][\w@+.-]*\.[A-Za-z][A-Za-z0-9]{0,7})(?::(\d{1,6})(?::(\d{1,6}))?(?:-\d{1,6})?)?(?![\w/@-])/gu
 
 /** Punctuation that ends a sentence and not the address before it. */
 function trimUrl(raw: string): string {

@@ -7,7 +7,8 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-project-folder-rename.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { addFolderFromSearch, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
@@ -130,6 +131,40 @@ flow(
 		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await settledAfterRename(w);
 		await shot(w, "rename-held");
+		await send(w, "second message");
+		await expect(w.page.getByText("Reply second.", { exact: true }).first()).toBeVisible({ timeout: T });
+	},
+);
+
+const gates = mkdtempSync(join(tmpdir(), "namzu-e2e-connect-gate-"));
+flow(
+	"a renamed project keeps its new name while its folder is asked about again",
+	{ env: { NAMZU_E2E_GATE_DIR: gates }, seed: (w) => namzuMade(w, "Trip plan") },
+	async (w) => {
+		await createProject(w, "Trip plan");
+		await send(w, "first message");
+		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
+		const hold = join(gates, "Copenhagen Trip.connect.hold");
+		writeFileSync(hold, "");
+		const { group } = await renameTo(w, "Copenhagen Trip");
+		await expect.poll(() => existsSync(join(gates, "Copenhagen Trip.connect.held")), { timeout: T }).toBe(true);
+		const newFolder = join(w.userData, "projects", "Copenhagen Trip");
+		writeFileSync(join(newFolder, "namzu.config.json"), JSON.stringify({ permissions: { bash: "ask" } }));
+		rmSync(hold);
+		const dialog = w.page.getByRole("dialog", { name: "Trust this folder?" });
+		await expect(dialog).toContainText("changed since you last trusted it", { timeout: T });
+		await expect(dialog).toContainText("permission rules added");
+		// The rename stands: the folder, its row and its conversation are all under the new name.
+		assert.equal(existsSync(newFolder), true);
+		assert.equal(existsSync(join(w.userData, "projects", "Trip plan")), false);
+		await expect(group).toContainText("Copenhagen Trip");
+		await shot(w, "rename-asked-again");
+		await dialog.getByRole("button", { name: "Trust and open" }).click();
+		await expect(dialog).toContainText("Open Details to see exactly what would run", { timeout: T });
+		await dialog.getByRole("button", { name: "Trust and open" }).click();
+		await expect(dialog).toHaveCount(0, { timeout: T });
+		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
+		await settledAfterRename(w);
 		await send(w, "second message");
 		await expect(w.page.getByText("Reply second.", { exact: true }).first()).toBeVisible({ timeout: T });
 	},

@@ -1,12 +1,4 @@
-import {
-	LIVE_DRAG_MAX_LEG_MS,
-	LIVE_DRAG_MAX_TOTAL_MS,
-	LIVE_HOTKEYS,
-	type LiveHotkey,
-	type LivePersonActivity,
-	liveDragShape,
-	liveTextWindowShape,
-} from '@namzu/computer-use'
+import type { LiveHotkey, LivePersonActivity } from '@namzu/computer-use'
 import {
 	ACPServer,
 	type AcpAgentGateway,
@@ -6116,8 +6108,13 @@ export function createCliAcpRuntime(
 			}
 		},
 		async computerLiveInput(sessionId, screenId, input, cwd) {
+			const rules =
+				liveRules ??
+				(await loadLiveRules().catch((error: unknown) => {
+					throw markNotSent(error)
+				}))
 			const screen = liveScreens.get(sessionId)
-			const parsed = liveInputOf(input)
+			const parsed = liveInputOf(input, rules)
 			const now = Date.now()
 			// Letting go is always right: a release asks for no live screen, grant or time. The screen it
 			// held under may be gone.
@@ -6156,7 +6153,7 @@ export function createCliAcpRuntime(
 					parsed.expiresAt -
 						now +
 						CLAIMED_INPUT_MS +
-						(drag ? LIVE_DRAG_MAX_TOTAL_MS + LIVE_DRAG_GRACE_MS : 0) +
+						(drag ? rules.LIVE_DRAG_MAX_TOTAL_MS + LIVE_DRAG_GRACE_MS : 0) +
 						(parsed.kind === 'text' ? LIVE_TEXT_GRACE_MS : 0),
 				),
 				...(drag ? [stopper.signal] : []),
@@ -6250,6 +6247,8 @@ export function createCliAcpRuntime(
 			const controller = new AbortController()
 			clearLiveScreen(sessionId)
 			screenVoiceCalls.set(sessionId, controller)
+			// Read while the service is asked. One that cannot be read is said by the first input.
+			void loadLiveRules().catch(() => undefined)
 			const timer = setTimeout(() => controller.abort(), 12_000)
 			const stopped = new Promise<never>((_, reject) =>
 				controller.signal.addEventListener(
@@ -8385,9 +8384,21 @@ export const acpCommand: CommandDef = {
 	},
 }
 
+type LiveRules = typeof import('@namzu/computer-use')
+/** What bounds a live input. The package is a hundred files, so no start reads it: a live screen being
+ * opened does, and its first input finds it here. */
+let liveRules: LiveRules | undefined
+async function loadLiveRules(): Promise<LiveRules> {
+	liveRules ??= await import('@namzu/computer-use')
+	return liveRules
+}
+
 /** A live key, system shortcut, text, click, wheel input, drag, hold, pointer move or release exactly
  * as the desktop sends it, or undefined. */
-function liveInputOf(value: unknown):
+function liveInputOf(
+	value: unknown,
+	rules: LiveRules,
+):
 	| (
 			| {
 					kind: 'hotkey'
@@ -8611,7 +8622,7 @@ function liveInputOf(value: unknown):
 			!point(x, y) ||
 			('lease' in input && !lease(input.lease)) ||
 			('ms' in input &&
-				!(Number.isSafeInteger(ms) && Number(ms) >= 0 && Number(ms) <= LIVE_DRAG_MAX_LEG_MS))
+				!(Number.isSafeInteger(ms) && Number(ms) >= 0 && Number(ms) <= rules.LIVE_DRAG_MAX_LEG_MS))
 		)
 			return
 		return {
@@ -8624,7 +8635,7 @@ function liveInputOf(value: unknown):
 		}
 	}
 	if (kind === 'hotkey') {
-		const name = LIVE_HOTKEYS.find((known) => known === input.name)
+		const name = rules.LIVE_HOTKEYS.find((known) => known === input.name)
 		if (keys !== 'exclude,expiresAt,kind,modifiers,name' || modifiers.length || !name) return
 		return { kind, name, modifiers: [], expiresAt, exclude: exclude as number[] }
 	}
@@ -8657,7 +8668,7 @@ function liveInputOf(value: unknown):
 			typeof window === 'object' &&
 			!Array.isArray(window) &&
 			Object.keys(window).sort().join(',') === 'app,hwnd,pid' &&
-			liveTextWindowShape(window)
+			rules.liveTextWindowShape(window)
 				? { hwnd: window.hwnd, pid: window.pid, app: window.app }
 				: undefined
 		if (window !== undefined && !target) return
@@ -8696,7 +8707,7 @@ function liveInputOf(value: unknown):
 			(button !== undefined && button !== 'right' && button !== 'middle') ||
 			!Array.isArray(path) ||
 			!Array.isArray(durations) ||
-			!liveDragShape(path, durations) ||
+			!rules.liveDragShape(path, durations) ||
 			!path.every(
 				(point: unknown) =>
 					!!point &&
