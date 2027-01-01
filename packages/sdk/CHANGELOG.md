@@ -1,5 +1,15 @@
 # @namzu/sdk
 
+## 94.2.0
+
+### Minor Changes
+
+- 6c562df: `AutoReviewRequest` takes an optional `askedAt`: the auto-review classifier counts its limit in all (`deadlineMs`) from that time, so a host that spent some of it getting hold of the checking model keeps one limit for the whole check.
+
+### Patch Changes
+
+- 6c562df: A request refused because thinking from earlier turns no longer matches what came before it ("the block is bound to a different conversation") is sent again without that thinking only. The thinking setting stays as it was, and what the model thinks afterwards is sent back as usual, including through a turn whose tool calls are still open. If that is refused the same way again in the same run, no thinking is sent for the rest of the run.
+
 ## 94.1.1
 
 ### Patch Changes

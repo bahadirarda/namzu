@@ -1,5 +1,24 @@
 # @namzu/desktop
 
+## 0.8.126
+
+### Patch Changes
+
+- 6c562df: Each automatic permission check in Auto mode now leaves one log line when it ends, with how long it took, how much of that went on reaching its model, what it decided and which model that was, so a long wait can be explained afterwards. Stopping the turn while a check is still reaching its model now ends the check at once. The app keeps those figures in its diagnostics log. Neither holds the command or the conversation.
+- 6c562df: A long conversation on Claude Opus 5.6 or Sonnet 5.6 whose instructions or tools changed along the way now goes on instead of being refused. Only the earlier thinking that no longer fits is left behind, and new thinking and its summaries keep coming.
+- 6c562df: The 90 second limit of an automatic permission check in Auto mode now includes getting hold of the model that checks. A check whose model never becomes available (a sign-in that does not answer, for one) ends as any check with no verdict does, and the turn goes on.
+- 6c562df: On a Mac that is set to show none of Namzu's notifications, the Notifications page now says so and
+  opens that setting in System Settings. The choices on the page stay usable. Once they are allowed,
+  on a Mac or on Windows, the open page says they are on instead of dropping the row.
+- 6c562df: A web search run by an OpenAI or Codex model now asks the service which pages it used, so the opened
+  step lists them as links and its line counts them. If the service refuses to be asked, the request
+  is sent again without that and the search works as before.
+- 6c562df: On Windows, a command run from its box in a reply now shows what it prints under the box. The terminal opened for such a command is started with the console host that the terminal binding carries instead of the one Windows ships, which passed the marks around the output on ahead of text it had not drawn yet, so the box showed nothing or only part of it. Where the carried host does not start (a missing file, or a machine that refuses to run it), the terminal starts on the Windows one and the engine logs it. Every other terminal is unchanged.
+- 6c562df: A command run from its box in a reply now shows what it prints under the box, with a Stop button while it runs and a way to its terminal. The button is also offered on Windows where the terminal is PowerShell, and on a plain text block that holds one command. The command is handed to the new terminal's shell instead of being typed at its prompt.
+- Updated dependencies [6c562df]
+- Updated dependencies [6c562df]
+  - @namzu/sdk@94.2.0
+
 ## 0.8.125
 
 ### Patch Changes
