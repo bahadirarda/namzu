@@ -5,8 +5,9 @@
  * plugin's goes in the record of turned-off hooks.
  */
 
+import { describeHookRuns } from '../config/hook-runs.js'
 import { hookOffKey, readHooksOff, setHookOff } from '../config/hooks-off.js'
-import { type HookRow, type HooksReport, describeHookRuns } from '../config/hooks-report.js'
+import type { HookRow, HooksReport } from '../config/hooks-report.js'
 import type { HookEntry } from '../config/schema.js'
 import type { PluginHookEntryView } from '../integrations/plugins/runtime.js'
 import type { JudgedProjectEntry } from '../integrations/trust/project-entries.js'

@@ -10,12 +10,14 @@ import { describe, expect, it } from 'vitest'
 import { PromptBuilder } from '../../runtime/query/prompt.js'
 import { ToolManager } from '../../toolsets/manager.js'
 import {
+	CODING_AGENT_DEDICATED_TOOLS_RULE,
 	CODING_AGENT_DELEGATION_DOCTRINE,
 	CODING_AGENT_DOCTRINE_CONTRIBUTION_ID,
 	CODING_AGENT_HYPERMODE_DOCTRINE,
 	CODING_AGENT_ORCHESTRATE_DOCTRINE,
 	CODING_AGENT_TALKING_DOCTRINE,
 	CODING_AGENT_WORKING_DOCTRINE,
+	CODING_AGENT_WORKING_SECTIONS,
 	PLAN_MODE_DOCTRINE,
 	codingAgentDoctrineContribution,
 } from '../coding-agent-doctrine.js'
@@ -77,7 +79,8 @@ describe('the coding-agent doctrine', () => {
 
 	it('keeps searches in the project, scopes checks to the change and makes script edits fail loudly', () => {
 		const d = CODING_AGENT_WORKING_DOCTRINE
-		expect(d).toContain('Search the project with `grep` and `glob`, not `/`, `~` or `/mnt`')
+		expect(d).toContain('Search the project, not `/`, `~` or `/mnt`')
+		expect(d).toContain('- Make a script edit fail when old text is missing')
 		expect(d).toContain('judge lint by the files you changed (no stash or reset for a baseline)')
 		expect(d).toContain('assert old in text')
 	})
@@ -322,6 +325,17 @@ describe('the coding-agent doctrine', () => {
 		expect(CODING_AGENT_WORKING_DOCTRINE).toContain(
 			'When you changed something, close with what changed, what was verified and what is left. For a question the reply is the answer.',
 		)
+	})
+
+	it('puts the rules on tools where a question reads them too, not under the change heading', () => {
+		const changing = CODING_AGENT_WORKING_SECTIONS.changingCode
+		for (const rule of [CODING_AGENT_DEDICATED_TOOLS_RULE, 'Search the project']) {
+			expect(CODING_AGENT_WORKING_SECTIONS.evidence).toContain(rule)
+			expect(changing).not.toContain(rule)
+			expect(CODING_AGENT_WORKING_DOCTRINE.split(rule)).toHaveLength(2)
+		}
+		// Withholding a search tool must not take the rule about where to search with it.
+		expect(CODING_AGENT_WORKING_DOCTRINE).not.toMatch(/Search the project with `/)
 	})
 
 	it('has the final answer name what was not run or checked, and label a partial count as partial', () => {

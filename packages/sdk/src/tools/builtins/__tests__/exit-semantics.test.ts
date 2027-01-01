@@ -68,7 +68,7 @@ describe('commandNotFoundHint', () => {
 	it('names a missing runtime on exit 127 and tells the model to look it up once', () => {
 		const hint = commandNotFoundHint(127, 'bash: line 1: node: command not found')
 		expect(hint).toContain("node is not on this shell's PATH")
-		expect(hint).toContain('command -v node')
+		expect(hint).toContain('type node')
 		expect(commandNotFoundHint(127, 'sh: 1: cargo: not found')).toContain('cargo')
 	})
 

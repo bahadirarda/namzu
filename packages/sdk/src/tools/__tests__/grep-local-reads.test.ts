@@ -174,7 +174,7 @@ describe('grep reads local files through one handle each', () => {
 		},
 	)
 
-	it('skips a file over the cap without calling it unreadable, and counts an unreadable one', async () => {
+	it('names a file over the cap as not searched, and counts an unreadable one apart from it', async () => {
 		const root = tree()
 		writeFileSync(join(root, 'huge.txt'), `needle${'x'.repeat(5 * 1024 * 1024)}`)
 		writeFileSync(join(root, 'bin.dat'), Buffer.from('needle\0binary'))
@@ -184,7 +184,9 @@ describe('grep reads local files through one handle each', () => {
 		try {
 			const result = await grep(root, { output_mode: 'count', head_limit: 0 })
 			expect(String(result.output)).toContain('ok.txt:1')
-			expect(String(result.output)).not.toContain('huge.txt')
+			// Named as not searched, never as a match.
+			expect(String(result.output)).not.toContain('huge.txt:')
+			expect(String(result.output)).toContain('(Not searched, over 5 MB: huge.txt.)')
 			expect(String(result.output)).not.toContain('bin.dat')
 			// Running as a user that can read a mode-0 file is not an unreadable file.
 			if (!String(result.output).includes('locked.txt')) {

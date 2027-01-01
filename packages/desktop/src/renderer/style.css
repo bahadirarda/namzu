@@ -1220,6 +1220,18 @@ pre {
 .activity-entries {
 	padding-top: 16px;
 }
+/* The watch's news is a line of the transcript, not a bubble of the person's. */
+.pr-news {
+	padding-bottom: 16px;
+}
+.pr-news-text {
+	margin: 8px 0 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
 .activity-trigger:focus-visible,
 .tool-trigger:focus-visible {
 	background-color: var(--focus-tint);

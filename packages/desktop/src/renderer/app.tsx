@@ -9187,6 +9187,29 @@ export function App({
 				}
 			: undefined,
 		loadGit: api.projectGit,
+		// A waiting row's card answers as the conversation's own card does.
+		answer: {
+			palNames: approvalNames,
+			palRunning,
+			respond: async (permission, response) => {
+				let delivered = false
+				await act(async () => {
+					await api.respondPermission(permission.sessionId, permission.id, response)
+					delivered = true
+				})
+				return delivered
+			},
+			question: api.answerQuestion
+				? async (permission, response) => {
+						let delivered = false
+						await act(async () => {
+							await api.answerQuestion?.(permission.sessionId, permission.id, response)
+							delivered = true
+						})
+						return delivered
+					}
+				: undefined,
+		},
 	}
 	// A sidebar row Cmd-clicked or Alt-clicked.
 	const openRowElsewhere = (view: ConversationView, where: 'window' | 'right') => {

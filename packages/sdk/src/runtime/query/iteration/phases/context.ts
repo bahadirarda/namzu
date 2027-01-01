@@ -384,7 +384,7 @@ export type PhaseSignal = 'continue' | 'stop'
 export const PARK_RECORD_DELAY_MS = 250
 
 /** The consumer stopped reading while something was still running for the turn. */
-export function abandonTurn(ctx: IterationContext): void {
+export function abandonTurn(ctx: Pick<IterationContext, 'abortController'>): void {
 	ctx.abortController.abort(
 		new DOMException('The query consumer stopped reading during the turn.', 'AbortError'),
 	)
@@ -396,7 +396,7 @@ export function abandonTurn(ctx: IterationContext): void {
  * its time; a call that ends meanwhile is shown as ended then, not after it.
  */
 export async function* yieldingPendingWhile<T>(
-	ctx: IterationContext,
+	ctx: Pick<IterationContext, 'onPendingEvents' | 'drainPending' | 'abortController'>,
 	work: Promise<T>,
 	/**
 	 * For a wait with something to keep: asks it to write that down and finish,

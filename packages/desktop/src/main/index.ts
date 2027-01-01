@@ -35,6 +35,7 @@ import {
 	ipcMain,
 	nativeImage,
 	nativeTheme,
+	autoUpdater as nativeUpdater,
 	powerMonitor,
 	powerSaveBlocker,
 	protocol,
@@ -162,7 +163,7 @@ import {
 } from './browser-pane.js'
 import { bundledProgramsStatus, withPackedCuaDriver } from './bundled-programs.js'
 import { bundledCliEntry } from './bundled-runtime.js'
-import { createToolchain } from './bundled-toolchain.js'
+import { createToolchain, toolchainLayout } from './bundled-toolchain.js'
 import { ClipboardTextWriter } from './clipboard-text.js'
 import { ComputerAllowedApps } from './computer-allowed-apps.js'
 import { createGlowSurface } from './computer-glow-window.js'
@@ -250,7 +251,9 @@ import { humanComputer } from './host-computer.js'
 import { IDLE_UPDATE_SECONDS, IdleUpdate } from './idle-update.js'
 import { ConversationsInView } from './in-view.js'
 import {
+	installerLogFile,
 	installerRolledBack,
+	macInstallerLogFile,
 	readInstallerLogTail,
 	removeInstallLeftovers,
 } from './install-leftovers.js'
@@ -264,7 +267,9 @@ import {
 import { LocalSpeechRouting } from './local-speech-routing.js'
 import { LocalSpeechService } from './local-speech.js'
 import { applyLoginItem, loginItemAvailable, readLoginItem } from './login-item.js'
+import { macHelperEnvironment } from './mac-helper-env.js'
 import { ACCESSIBILITY_SETTINGS, MacHelperSetup } from './mac-helper-setup.js'
+import { adoptMacPath } from './mac-path.js'
 import { MacSystemShortcuts } from './mac-system-shortcuts.js'
 import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
@@ -272,6 +277,7 @@ import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { openMicrosoftSignInWindow } from './microsoft-sign-in-electron.js'
 import { MiniWindow } from './mini-window.js'
 import { ModelLibrary } from './model-library.js'
+import { moveFiles, offerMoveToApplications } from './move-to-applications.js'
 import { nativeFailureBody } from './native-failure.js'
 import { withPackedNativeHelper } from './native-helper.js'
 import {
@@ -349,6 +355,7 @@ import {
 	QUICK_ENTRY_SUBMIT,
 	quickEntryUrl,
 } from './quick-entry-page.js'
+import { quitOnSignals } from './quit-signals.js'
 import { RecordingHost } from './recording/host.js'
 import { helperPath } from './recording/sources.js'
 import { readRecordingStart } from './recording/start-options.js'
@@ -416,6 +423,7 @@ import { createSmokeUpdateRequest } from './smoke-update-request.js'
 import { SnapshotFileStore } from './snapshot-file-store.js'
 import { SpellChecking } from './spell-check.js'
 import { splitRoom } from './split-room.js'
+import { squirrelUpdater } from './squirrel-updater.js'
 import { nodeStateFs } from './state-store/node-fs.js'
 import { StateStore } from './state-store/store.js'
 import {
@@ -639,6 +647,16 @@ const palComputerAdded = palComputerEnvironment({
 Object.assign(process.env, palComputerAdded)
 // What this app derived describes this version; an update must not hand it to the next one.
 rememberDerivedEnvironment(palComputerAdded)
+// A packaged Mac app carries the screen control helper built; the engines it starts use that one.
+const macHelperAdded = macHelperEnvironment({
+	platform: process.platform,
+	env: process.env,
+	resourcesPath: process.resourcesPath,
+	isPackaged: app.isPackaged,
+	exists: existsSync,
+})
+Object.assign(process.env, macHelperAdded)
+rememberDerivedEnvironment(macHelperAdded)
 const diagnostics = new DesktopDiagnostics(app.getPath('userData'))
 // Native crash dumps stay on this computer, in the app's data folder; nothing is uploaded. What
 // the last run left is looked at first, then pruned by age and size, then the reporter starts.
@@ -1082,6 +1100,15 @@ const versionedInstall =
 	app.isPackaged && process.platform === 'win32'
 		? detectLayout(process.execPath, process.platform, { exists: existsSync })
 		: undefined
+// Finder gives an app no more than the system's folders; the person's are kept from the last start.
+const macPath =
+	app.isPackaged && process.platform === 'darwin'
+		? adoptMacPath({
+				env: process.env,
+				gitGuard: toolchainLayout(process.resourcesPath).gitGuard,
+				file: join(app.getPath('userData'), 'login-path.txt'),
+			})
+		: undefined
 // The app's own Node, npm and (on Windows) Git for what the engine starts when the machine has none.
 // `settingsStore` is made further down; the closures run only when an engine starts.
 const toolchain = createToolchain({
@@ -1180,7 +1207,10 @@ const command: RuntimeCommand = {
 	transformEnv: (env) =>
 		withDocumentRuntime(
 			withPackedCuaDriver(
-				withPackedNativeHelper(toolchain.env(env), process.resourcesPath),
+				withPackedNativeHelper(
+					toolchain.env(macPath ? { ...env, PATH: process.env.PATH } : env),
+					process.resourcesPath,
+				),
 				process.resourcesPath,
 			),
 			process.resourcesPath,
@@ -1188,6 +1218,7 @@ const command: RuntimeCommand = {
 			process.arch,
 			join(app.getPath('userData'), 'python-env'),
 		),
+	...(macPath ? { ready: macPath.ready } : {}),
 	// Where the engine can read the app's own preferences, for the settings tools. Read only: a
 	// change is asked of the app by notification.
 	extraEnv: {
@@ -5486,7 +5517,7 @@ function register(): void {
 		shown: (id) => conversationsShown.all().includes(id),
 		focused: () =>
 			windows.entries().some(([, window]) => !window.isDestroyed() && window.isFocused()),
-		send: (id, message, pasted) => operator.sendWatched(id, message, pasted),
+		send: (id, message, pasted, notice) => operator.sendWatched(id, message, pasted, notice),
 		archive: (id, stillWanted) => removeConversation(id, { stillWanted }),
 	})
 	// Project row: archive every chat of a project, and keep a project at the top of the list.
@@ -7077,8 +7108,20 @@ if (lastSwapResult)
 /** The folder `Namzu.exe` runs from: what the swap helper renames. */
 const installDir = dirname(process.execPath)
 // The installer's own log is the only record of what a silent update did; keep its end in the diagnostic log.
-if (process.platform === 'win32' && process.env.LOCALAPPDATA && app.isPackaged) {
-	const tail = readInstallerLogTail(join(process.env.LOCALAPPDATA, 'namzu-updater'), 6)
+const installerLog =
+	process.platform === 'win32' && process.env.LOCALAPPDATA
+		? join(process.env.LOCALAPPDATA, 'namzu-updater', installerLogFile)
+		: process.platform === 'darwin'
+			? join(
+					app.getPath('home'),
+					'Library',
+					'Caches',
+					`${APP_USER_MODEL_ID}.ShipIt`,
+					macInstallerLogFile,
+				)
+			: undefined
+if (installerLog && app.isPackaged) {
+	const tail = readInstallerLogTail(installerLog, 6)
 	if (tail)
 		diagnostics.record('update_installer_log', {
 			detail: tail,
@@ -7164,9 +7207,11 @@ const appCanUpdate =
 		? undefined
 		: !app.isPackaged
 			? 'not a packaged app'
-			: process.platform !== 'win32'
-				? `updates are not supported on ${process.platform}`
-				: 'a packaged copy outside a versioned install whose app-update.yml names no feed (portable or old-style install)'
+			: process.platform === 'darwin'
+				? 'a packaged copy whose app-update.yml names no feed'
+				: process.platform !== 'win32'
+					? `updates are not supported on ${process.platform}`
+					: 'a packaged copy outside a versioned install whose app-update.yml names no feed (portable or old-style install)'
 	if (reason)
 		diagnostics.record('update_disabled', {
 			detail: reason,
@@ -7306,15 +7351,32 @@ async function unsentOnScreen(): Promise<boolean> {
 function openUpdateSettings(): void {
 	runMenuCommand('open-updates')
 }
+/** Takes back the signals that quit the app after Squirrel has had them; a Mac only. */
+let retakeQuitSignals: (() => void) | undefined
+/** The Mac's library updater, made once: each making would listen to Squirrel again. */
+let macUpdater: AutoUpdaterLike | undefined
+function libraryUpdater(): AutoUpdaterLike {
+	const library = (
+		createRequire(import.meta.url)('electron-updater') as { autoUpdater: AutoUpdaterLike }
+	).autoUpdater
+	if (process.platform !== 'darwin') return library
+	if (!macUpdater) {
+		macUpdater = squirrelUpdater(library, nativeUpdater)
+		// The line the update smoke waits for: macOS holds the copy and applies it at the quit.
+		nativeUpdater.on('update-downloaded', () => {
+			diagnostics.record('update_staged', { detail: 'held by macOS' })
+			retakeQuitSignals?.()
+		})
+		nativeUpdater.on('error', () => retakeQuitSignals?.())
+	}
+	return macUpdater
+}
 /** What the menu's update row says now; the menu is rebuilt only when that changes. */
 let updateMenuLabel: string | undefined
 const updates: UpdateController = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
-	updater: () =>
-		layoutRuntime
-			? layoutRuntime.updater
-			: (createRequire(import.meta.url)('electron-updater') as { autoUpdater: AutoUpdaterLike })
-					.autoUpdater,
+	updater: () => (layoutRuntime ? layoutRuntime.updater : libraryUpdater()),
+	platform: process.platform,
 	layout: layoutRuntime !== undefined,
 	revoke: layoutRuntime ? (version) => layoutRuntime.updater.revoke(version) : undefined,
 	notice: () => layoutNotice,
@@ -7859,8 +7921,9 @@ async function saveUnsaved(targets: readonly BrowserWindow[]): Promise<boolean> 
 }
 /** Everything a quit would stop, and everything it would lose. */
 async function whatQuittingLoses(): Promise<ShutdownWork> {
-	// Only Windows counts scheduled runs here, so only there is the scheduler asked first.
-	if (process.platform === 'win32') await lookAtScheduledRuns()
+	const macUpdateReady = process.platform === 'darwin' && updates.state.status === 'ready'
+	// The scheduler is asked first only where its runs are counted below.
+	if (process.platform === 'win32' || macUpdateReady) await lookAtScheduledRuns()
 	// What the boxes hold reaches the disk first, so only what cannot is named.
 	operator.flushDrafts()
 	const pages = await Promise.all(windows.entries().map(([, window]) => unsavedIn(window)))
@@ -7873,8 +7936,10 @@ async function whatQuittingLoses(): Promise<ShutdownWork> {
 	const { replies, backgroundJobs, threads, waiting } = operator.shutdownActivity()
 	const { files, drafts, waitingUnsaved, waitingWithoutFiles } = operator.lostByQuitting()
 	// A scheduled run is a process of its own and goes on after a quit, except on Windows when the
-	// app's own scheduler started it: it ends with the engine that did.
-	const scheduled = process.platform === 'win32' && scheduledRunsOwn ? scheduledRunsWorking : 0
+	// app's own scheduler started it: it ends with the engine that did. On a Mac a quit also installs
+	// the update that is ready, which takes the files of the app away from under any such run.
+	const scheduled =
+		(process.platform === 'win32' && scheduledRunsOwn) || macUpdateReady ? scheduledRunsWorking : 0
 	return {
 		underWay: [
 			...(operator.commitUnderWay ? ['A commit or push is still under way.'] : []),
@@ -8089,10 +8154,71 @@ app.on('before-quit', (event) => {
 			)
 		})
 })
+/** Opened from its disk image: the one moment a move to Applications is offered. */
+function movingToApplications(): boolean {
+	const say = (message: string, detail: string) =>
+		void dialog.showMessageBoxSync({
+			type: 'warning',
+			message: brandWords(message),
+			detail: brandWords(detail),
+		})
+	return offerMoveToApplications({
+		...moveFiles(app.getPath('userData')),
+		platform: process.platform,
+		packaged: app.isPackaged,
+		executable: process.execPath,
+		version: app.getVersion(),
+		inApplications: () => app.isInApplicationsFolder(),
+		ask: () =>
+			dialog.showMessageBoxSync({
+				type: 'question',
+				message: brandWords('Move Namzu to your Applications folder?'),
+				detail: brandWords('Namzu runs best from there. Do you want to move it now?'),
+				buttons: ['Move to Applications', 'Not now'],
+				defaultId: 0,
+				cancelId: 1,
+			}) === 0,
+		move: (running) => {
+			// The move quits this copy before it returns, and nothing has been started to stop.
+			stopped = true
+			let moved = false
+			try {
+				moved = app.moveToApplicationsFolder({
+					conflictHandler: (conflict) => {
+						if (conflict !== 'existsAndRunning') return true
+						running()
+						return false
+					},
+				})
+				return moved
+			} finally {
+				if (!moved) stopped = false
+			}
+		},
+		sayRunning: () =>
+			say('Another copy of Namzu is already running.', 'Quit the other Namzu and try again.'),
+		sayFailed: () =>
+			say(
+				'Namzu couldn’t be moved to Applications.',
+				'You can go on using it from here, or drag it to Applications yourself in the Finder.',
+			),
+	})
+}
 // Keep module loading independent of Electron's ready event.
 void app
 	.whenReady()
 	.then(async () => {
+		// Whoever sends a signal may not be there to answer, so what a quit asks is not asked.
+		if (process.platform === 'darwin')
+			retakeQuitSignals = quitOnSignals({
+				host: process,
+				quit: () => {
+					quitCleared = true
+					app.quit()
+				},
+				exit: (code) => app.exit(code),
+			})
+		if (movingToApplications()) return
 		// An update that is swapping the install folder holds the update lock: nothing may start
 		// against that folder, so a small window says so until the helper is done.
 		if (process.platform === 'win32' && app.isPackaged && process.env.LOCALAPPDATA) {

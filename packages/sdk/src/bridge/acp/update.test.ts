@@ -1195,3 +1195,48 @@ describe('tool result views', () => {
 		expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThan(4096)
 	})
 })
+
+describe('a hook that runs when a reply ends', () => {
+	const executing = {
+		type: 'plugin_hook_executing',
+		sessionId: SID,
+		turnId: TID,
+		pluginId: 'config:hooks',
+		hookEvent: 'turn_end',
+		statusMessage: 'Running the secret check',
+	} as unknown as SessionEvent
+	const completed = {
+		type: 'plugin_hook_completed',
+		sessionId: SID,
+		turnId: TID,
+		pluginId: 'config:hooks',
+		hookEvent: 'turn_end',
+		result: { action: 'continue', notice: 'what the hook printed' },
+	} as unknown as SessionEvent
+
+	it('says that it began and that it ended, and nothing of the hook', () => {
+		expect(toAcpSessionUpdate(executing, presenter)).toEqual({
+			kind: 'stop_hook',
+			running: true,
+			turnId: TID,
+		})
+		expect(toAcpSessionUpdate(completed, presenter)).toEqual({
+			kind: 'stop_hook',
+			running: false,
+			turnId: TID,
+		})
+	})
+
+	it('says nothing of another event, or of a delegated agent', () => {
+		for (const hookEvent of ['subagent_stop', 'pre_tool_use', 'turn_start'])
+			expect(
+				toAcpSessionUpdate({ ...executing, hookEvent } as unknown as SessionEvent, presenter),
+			).toBeNull()
+		expect(
+			toAcpSessionUpdate(
+				{ ...executing, lineage: { depth: 1 } } as unknown as SessionEvent,
+				presenter,
+			),
+		).toBeNull()
+	})
+})

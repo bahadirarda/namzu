@@ -670,7 +670,7 @@ export function permissionSentence(boundary: ExecutionBoundary, stable = false):
 		case 'plan':
 			return 'This is plan mode: reading is allowed and every change is refused, except to the plan file, until the user leaves plan mode.'
 		case 'bypass':
-			return "Permission prompts are off in this mode, so calls run without asking. What always needs the user still does: removing a home or top-level directory, leaving a sandbox, and anything the user's rules say to ask about. Protected files and the safety rules apply as usual."
+			return "Permission prompts are off in this mode, so calls run without asking. What always needs the user still does: removing a home or top-level directory, a computer or browser step that sends, deletes or pays, and what the user's rules say to ask about. The safety rules apply as usual."
 		case 'classify':
 			// Also the stance: the automatic check decides, so a question to the user changes nothing.
 			return `Calls that would otherwise ask the user are checked automatically instead, and some may still be refused. A refused call is a decision, not an error to route around, so do not ask the user to approve it; take a safer route or explain what was blocked.${noOneAsks}`
@@ -728,7 +728,7 @@ function boundaryLines(
 		: ' It does not cut the network on this machine.'
 	const escapeRoute =
 		boundary.escape === 'ask'
-			? 'When one command genuinely cannot work inside it (it needs the network, a path it does not mount, or a host tool), set `dangerously_disable_sandbox: true` on that one `bash` call: the user is asked to approve it every time, whatever else is approved; the plan and strict permission modes refuse it. Never use it to get around a permission refusal.'
+			? 'When one command genuinely cannot work inside it (it needs the network, a path it does not mount, or a host tool), set `dangerously_disable_sandbox: true` on that one `bash` call: the user is asked to approve it every time, whatever else is approved, except in bypass mode; the plan and strict permission modes refuse it. Never use it to get around a permission refusal.'
 			: boundary.escape === 'unattended'
 				? 'When one command genuinely cannot work inside it, `dangerously_disable_sandbox: true` on that `bash` call runs it on the host: this session is configured to allow that without asking, and every use is recorded. Use it only when the sandbox is the obstacle.'
 				: 'Commands cannot leave the sandbox in this session. When one needs something the sandbox withholds, say what and why, and let the user decide.'

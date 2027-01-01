@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { pruneList } from '../../.github/scripts/prune-desktop-feed.mjs'
+import { pruneList, pruneMacList } from '../../.github/scripts/prune-desktop-feed.mjs'
 
 const IMG = 'namzu-local-computer-2-aaaaaaaaaaaa.tar.zst'
 const OLD_IMG = 'namzu-local-computer-2-bbbbbbbbbbbb.tar.zst'
@@ -79,4 +79,23 @@ test('the workflow prunes only after latest.yml, from one step that runs this sc
 	assert.ok(prune > yml.indexOf('gh release upload "$FEED_TAG" --clobber installer/latest.yml'), 'after the feed files')
 	assert.ok(prune > yml.indexOf('name: Publish the versioned release'), 'after the versioned release too')
 	assert.ok(!/sort -V -r \| tail -n \+3/.test(yml), 'the keep-two-versions loops are gone')
+})
+
+const mac = ['latest-mac.yml', 'SHA256SUMS-mac']
+for (const version of ['0.8.9', '0.9.0', '9.9.9'])
+	for (const arch of ['arm64', 'x64']) mac.push(`Namzu-${version}-${arch}.zip`, `Namzu-${version}-${arch}.zip.blockmap`)
+
+test('the Mac run removes older Mac files only, and the Windows run none of them', () => {
+	assert.deepEqual(pruneMacList([...feed, ...mac], '0.9.0').sort(), [
+		'Namzu-0.8.9-arm64.zip',
+		'Namzu-0.8.9-arm64.zip.blockmap',
+		'Namzu-0.8.9-x64.zip',
+		'Namzu-0.8.9-x64.zip.blockmap',
+	])
+	assert.deepEqual(pruneList([...feed, ...mac], '0.9.0', IMG).filter((name) => mac.includes(name)), [])
+})
+
+test('no Mac file is removed before both processors and latest-mac.yml of this version are up', () => {
+	assert.deepEqual(pruneMacList(mac.filter((n) => n !== 'latest-mac.yml'), '0.9.0'), [])
+	assert.deepEqual(pruneMacList(mac.filter((n) => n !== 'Namzu-0.9.0-x64.zip'), '0.9.0'), [])
 })

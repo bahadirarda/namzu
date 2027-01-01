@@ -376,9 +376,22 @@ export interface PastedSpan {
 	readonly nonce: string
 }
 
+/**
+ * Set by a host on a message it sent on the person's behalf because something it watches had news.
+ * A view draws one line from this in place of the words; the model reads `content` as it is.
+ */
+export interface MessageNotice {
+	/** What the host watches, in its own words. */
+	readonly kind: string
+	/** What the news is about, in the host's own words. */
+	readonly news: readonly string[]
+}
+
 export interface UserMessage extends BaseMessage {
 	role: 'user'
 	content: string
+	/** Present on a message the host wrote from news it watches. Written once, with the message. */
+	notice?: MessageNotice
 	/**
 	 * Ranges of `content` that were pasted. The content itself is what the
 	 * person saw; only the model request sets these ranges apart.

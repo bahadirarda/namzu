@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { windowsClipboardHtml } from '../integrations/clipboard/copy.js'
+import { windowsClipboardHtml } from '../integrations/clipboard/rich.js'
 import { markdownHtml } from './markdown-html.js'
 
 /**

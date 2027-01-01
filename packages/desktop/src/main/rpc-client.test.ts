@@ -512,6 +512,34 @@ describe('starting through a launcher that chooses the engine', () => {
 		expect(env?.FROM_TRANSFORM).toBe('1')
 	})
 
+	it('starts no engine before the command is ready, and none at all once closed', async () => {
+		const start = (ready: Promise<void>) => {
+			const { launcher } = launching([good])
+			const runtime = new RuntimeClient(process.cwd(), {
+				program: 'unused',
+				args: [],
+				launcher,
+				ready,
+			})
+			clients.push(runtime)
+			return runtime
+		}
+		const spawned = () => vi.mocked(spawn).mock.calls.length
+		const before = spawned()
+		let ready = () => {}
+		const waits = new Promise<void>((resolve) => {
+			ready = resolve
+		})
+		const kept = start(waits)
+		const closed = start(waits)
+		const starts = Promise.allSettled([kept.start(), closed.start()])
+		await closed.close()
+		expect(spawned()).toBe(before)
+		ready()
+		expect((await starts).map((one) => one.status)).toEqual(['fulfilled', 'rejected'])
+		expect(spawned()).toBe(before + 1)
+	})
+
 	it('starts on the specification the launcher gives, not on the command’s own', async () => {
 		const { runtime, record, closed } = launched([good])
 		await runtime.start()

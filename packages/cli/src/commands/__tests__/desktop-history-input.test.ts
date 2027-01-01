@@ -160,3 +160,29 @@ it('gives the arguments only the room every row’s own details leave', async ()
 		await f.close()
 	}
 })
+
+it('gives a saved message back with the news it was written from', async () => {
+	const f = await fixture()
+	try {
+		const notice = { kind: 'pull-request', news: ['checks'] }
+		await drainQuery({
+			provider: new MockLLMProvider({ turns: [{ text: 'Fixed.' }] }),
+			toolsets: [],
+			resumeHandler: async () => ({ action: 'approve_tools' }),
+			sessionLog: f.log,
+			agentId: 'reader',
+			agentName: 'Reader',
+			messages: [{ role: 'user', content: 'Fix the check.', notice }],
+			workingDirectory: cwd,
+			turnConfig: { model: 'mock', tokenBudget: 100_000, timeoutMs: 5_000, maxIterations: 4 },
+			projectId: f.state.projectId,
+			sessionId: f.sessionId,
+			topicId: f.state.topicId,
+			tenantId: f.state.tenantId,
+		})
+		const [row] = (await f.history()).messages
+		expect(row).toMatchObject({ role: 'user', text: 'Fix the check.', notice })
+	} finally {
+		await f.close()
+	}
+})

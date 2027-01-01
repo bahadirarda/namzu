@@ -193,7 +193,7 @@ export function permissionModeDescription(
 		case 'plan':
 			return 'Read-only: block changes until you leave plan mode.'
 		case 'bypass':
-			return 'Run everything without asking, except what always needs you: removing a home or top-level directory, leaving the sandbox, and anything your rules say to ask about.'
+			return 'Run everything without asking, except what always needs you: removing a home or top-level directory, a computer or browser step that sends, deletes or pays, and anything your rules say to ask about.'
 		case 'classify':
 			return 'A second model checks each call you would be asked about, and blocks the risky ones.'
 		case 'strict':

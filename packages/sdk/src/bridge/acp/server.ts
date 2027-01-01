@@ -94,6 +94,8 @@ export interface AcpAgentGateway {
 		readonly options?: AcpSessionPromptParams['options']
 		/** Pasted stretches of `prompt`, already checked: in range, in order, apart. */
 		readonly pasted?: AcpSessionPromptParams['pasted']
+		/** What the client says it wrote this prompt from; already checked for shape. */
+		readonly notice?: AcpSessionPromptParams['notice']
 		/** The typed command line `prompt` starts with, when the person ran one; already checked. */
 		readonly command?: string
 		/** The last message this prompt replaces, already checked for shape. */
@@ -281,6 +283,17 @@ interface ErrorData {
 	code?: string
 	notSent?: true
 	stopDetail?: AcpStopDetail
+}
+
+/** Short words only: what a view draws a line from, never a place for the message's text. */
+function readPromptNotice(value: unknown): AcpSessionPromptParams['notice'] {
+	if (value === undefined) return undefined
+	const { kind, news } = (value ?? {}) as { kind?: unknown; news?: unknown }
+	const word = (text: unknown): text is string =>
+		typeof text === 'string' && text.length > 0 && text.length <= 64
+	if (!word(kind) || !Array.isArray(news) || news.length > 16 || !news.every(word))
+		throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Invalid prompt notice.')
+	return { kind, news: [...news] }
 }
 
 export class ACPServer {
@@ -831,6 +844,7 @@ export class ACPServer {
 		const attachments = this.readPromptAttachments(params.attachments)
 		const options = this.readPromptOptions(params.options)
 		const pasted = this.readPromptPasted(params.pasted, params.prompt)
+		const notice = readPromptNotice(params.notice)
 		const command = this.readPromptCommand(params.command, params.prompt)
 		const replaces = this.readPromptReplaces(params.replaces)
 		if (attachments.length && this.options.supportsPromptAttachments !== true)
@@ -869,6 +883,7 @@ export class ACPServer {
 				...(attachments.length ? { attachments } : {}),
 				...(options ? { options } : {}),
 				...(pasted ? { pasted } : {}),
+				...(notice ? { notice } : {}),
 				...(command ? { command } : {}),
 				...(replaces ? { replaces } : {}),
 				cwd: session.cwd,

@@ -58,6 +58,7 @@ import { PalMessageReceipts, palMessageSends } from './pal-message-receipts.js'
 import { PersonText } from './person-text.js'
 import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
 import { isTaskEntry, isToolLoadEntry, latestPlanTurn, planChanges } from './plan-row.js'
+import { PrNews, isPrNews } from './pr-news.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { RenderBoundary } from './render-boundary.js'
 import { renderedEqual } from './rendered-equal.js'
@@ -102,6 +103,7 @@ import {
 import { turnInputsUnchanged } from './transcript-memo.js'
 import {
 	SHOWN_ELAPSED_MS,
+	STOP_HOOKS_SHOWN_MS,
 	correctedAfter,
 	foldParts,
 	liveIndicator,
@@ -307,6 +309,19 @@ function Entry({
 	// The person's last message, being changed where it stands: an editor, and no row under it.
 	const edited =
 		editing !== null && message?.role === 'user' && message.messageId === editing.messageId
+	// What the pull request watch wrote is one line of news, with nothing the person can do to it.
+	if (message && isPrNews(message))
+		return (
+			<PrNews
+				message={message}
+				data-timeline-turn={entry.turn}
+				data-message-id={message.messageId}
+				data-transcript-entry-key={transcriptEntryKey(entry)}
+			>
+				{/* A saved one that is long comes back cut, as any message does. */}
+				{message.clipped && message.messageId && <WholeMessage messageId={message.messageId} />}
+			</PrNews>
+		)
 	// The person's own "!" command, drawn as the command it was rather than as words they said.
 	const command = message?.role === 'user' ? readShellRecord(message.text) : undefined
 	return message?.text.trim() || message?.attachments?.length || edited ? (
@@ -2477,6 +2492,14 @@ export function Transcript({
 		const timer = window.setInterval(() => setNow(Date.now()), 1000)
 		return () => window.clearInterval(timer)
 	}, [ticking, start])
+	// The clock is read again when running hooks are due to be named, not at its next second.
+	const hooksSince = thread.stopHooks?.since
+	useEffect(() => {
+		if (hooksSince === undefined) return
+		const wait = Math.max(0, hooksSince + STOP_HOOKS_SHOWN_MS - Date.now())
+		const timer = window.setTimeout(() => setNow(Date.now()), wait)
+		return () => window.clearTimeout(timer)
+	}, [hooksSince])
 	const promptOrdinals = new Map<ChatMessage, number>()
 	if (renderPromptAction)
 		for (const message of thread.messages)

@@ -3,6 +3,7 @@ import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import { outlivesTurn } from '../shared/projection.js'
 import type {
 	DesktopSendOptions,
+	MessageNotice,
 	PermissionView,
 	TurnLedgerView,
 	TurnPromptKind,
@@ -18,6 +19,8 @@ export interface PendingMessage {
 	wake?: true
 	/** Sent by the pull request watch the person turned on: drawn as a message, but not written by them. */
 	watched?: true
+	/** The news the watch wrote `prompt` from. */
+	notice?: MessageNotice
 	createdAt: number
 	id: string
 	prompt: string
@@ -397,6 +400,11 @@ export class TurnLedger {
 		if (text !== row.prompt && (!keepCommand || commandHead(text) !== commandHead(row.prompt)))
 			row.command = undefined
 		if (row.pasted) row.pasted = movedPastes(row.pasted, row.prompt, text)
+		// Rewritten, the words are the person's: they are not drawn as the watch's news.
+		if (text !== row.prompt) {
+			row.watched = undefined
+			row.notice = undefined
+		}
 		row.prompt = text
 		this.changed()
 		return true

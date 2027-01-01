@@ -161,7 +161,7 @@ export async function installCommand(
 				text = systemdUnit(prog)
 				break
 			case 'launchd':
-				text = launchdPlist(launchdLabel(name), prog)
+				text = launchdPlist(launchdLabel(name), prog, process.env)
 				break
 			case 'windows-task':
 				text = taskXml({

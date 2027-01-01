@@ -37,6 +37,8 @@ export const CHILD_ENV_ALLOWLIST = [
 	'DISPLAY',
 	'WAYLAND_DISPLAY',
 	'XAUTHORITY',
+	// The screen control helper the desktop app carries on a Mac; without it a run would build its own.
+	'NAMZU_MAC_HELPER',
 ] as const
 
 /**

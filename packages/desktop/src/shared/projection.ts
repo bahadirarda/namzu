@@ -228,6 +228,8 @@ export interface ThreadState {
 	 * turn, so a wait that is over never lingers on screen.
 	 */
 	providerWait?: ProviderWait
+	/** Hooks that run when a reply ends are running: how many, and since when the first one is. */
+	stopHooks?: { count: number; since: number }
 	/**
 	 * The calls auto mode's check is judging now, by call id, with the command or path each is
 	 * about ('' with neither).
@@ -1145,13 +1147,17 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 				}
 			: core
 	// A check still open when its turn is over will not be heard of again.
-	const next =
+	const checked =
 		settled.reviewing &&
 		(event.kind === 'prompt' ||
 			(event.kind === 'state' && !event.running) ||
 			(event.kind === 'update' && event.update.kind === 'turn_ended'))
 			? { ...settled, reviewing: undefined }
 			: settled
+	// The hooks' words go with the turn, and when the model writes again: an end that was never
+	// told cannot leave them on the line.
+	const next =
+		checked.stopHooks && endsStopHooks(event) ? { ...checked, stopHooks: undefined } : checked
 	if (!next.compaction) return next
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
 	if (event.kind === 'state' && !event.running) return { ...next, compaction: undefined }
@@ -1159,6 +1165,21 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 	if ((event.kind === 'update' || event.kind === 'activity') && next.compaction.state === 'done')
 		return { ...next, compaction: undefined }
 	return next
+}
+/** Whether this is where a turn ends, or where the model is at work again. */
+function endsStopHooks(event: DesktopEvent): boolean {
+	if (event.kind === 'prompt') return true
+	if (event.kind === 'state') return !event.running
+	if (event.kind === 'activity') return event.phase === 'model'
+	if (event.kind !== 'update') return false
+	const { kind } = event.update
+	return (
+		kind === 'agent_message_chunk' ||
+		kind === 'agent_thought_chunk' ||
+		kind === 'agent_thought' ||
+		kind === 'tool_call' ||
+		kind === 'turn_ended'
+	)
 }
 /**
  * The turn the notice names. A notice for a turn this thread does not know (late, replayed after
@@ -1356,6 +1377,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 						...(event.messageId ? { messageId: event.messageId } : {}),
 						...(event.command ? { command: true as const } : {}),
 						...(event.pasted?.length ? { pasted: event.pasted } : {}),
+						...(event.notice ? { notice: event.notice } : {}),
 						...(at === undefined ? {} : { time: { at, source: 'host' as const } }),
 						...(event.attachments?.length ? { attachments: event.attachments } : {}),
 					})),
@@ -1762,6 +1784,16 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	}
 	// Anything else happening in the turn means the wait is over.
 	if (thread.providerWait) thread = { ...thread, providerWait: undefined }
+	if (update.kind === 'stop_hook') {
+		const at = timestamp(event.at)
+		if (!thread.running || thread.stopReason !== undefined || at === undefined) return thread
+		// Every hook begins and ends on its own: the words stay until the last one has.
+		const count = (thread.stopHooks?.count ?? 0) + (update.running ? 1 : -1)
+		return {
+			...thread,
+			stopHooks: count > 0 ? { count, since: thread.stopHooks?.since ?? at } : undefined,
+		}
+	}
 	if (update.kind === 'auto_review') {
 		const { [update.toolCallId]: _before, ...others } = thread.reviewing ?? {}
 		const reviewing =

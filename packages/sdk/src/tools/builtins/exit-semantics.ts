@@ -233,7 +233,7 @@ export function commandNotFoundHint(
 	for (const program of RUNTIME_PROGRAMS) {
 		const found = new RegExp(`(?:^|[\\s:])${program}: (?:command )?not found`, 'm')
 		if (found.test(stderr)) {
-			return `[${program} is not on this shell's PATH. Look it up once (command -v ${program}, or the tool's usual install folder) and call it by that full path. On WSL a Windows install is ${program}.exe and takes Windows paths (wslpath -w). Keep the command that works and reuse it.]`
+			return `[${program} is not on this shell's PATH. Look it up once (type ${program}, or the tool's usual install folder) and call it by that full path. On WSL a Windows install is ${program}.exe and takes Windows paths (wslpath -w). Keep the command that works and reuse it.]`
 		}
 	}
 	return undefined

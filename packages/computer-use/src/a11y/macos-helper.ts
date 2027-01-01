@@ -11,7 +11,7 @@ import {
 } from 'node:fs'
 import { type Socket, connect } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { hasExecutable, runCommand } from '../util/spawn.js'
@@ -51,10 +51,16 @@ import {
  * seconds on an M-series Mac mini). The socket is keyed by the source's digest,
  * so an old helper still running is left to end by itself (it exits after 15
  * quiet minutes) and never answers a newer client. Nothing needs sudo.
+ *
+ * A program that is itself packaged for macOS carries the helper already built
+ * and signed, and names it in `NAMZU_MAC_HELPER` (see {@link bundledMacHelper}).
+ * That app is used as it is: nothing is compiled or signed on the person's Mac.
  */
 
 export const MAC_HELPER_NAME = 'Namzu Computer Use'
 export const MAC_HELPER_BUNDLE_ID = 'com.namzu.computer-use'
+/** Names a built "Namzu Computer Use.app" that the program running us carries. */
+export const MAC_HELPER_APP_ENV = 'NAMZU_MAC_HELPER'
 const EXECUTABLE = 'NamzuComputerUse'
 const ICON = 'ComputerUse.icns'
 /** A unix socket path must be shorter than this on macOS. */
@@ -113,6 +119,41 @@ export function macHelperPaths(env: NodeJS.ProcessEnv, hash: string): MacHelperP
 		captures: join(root, 'captures'),
 		state: join(root, 'helper-build.json'),
 		signing: macSigningDir(root),
+	}
+}
+
+/**
+ * The helper named in `NAMZU_MAC_HELPER`, when it is this helper and is there:
+ * its own bundle id, a build stamp and an executable. Its socket is keyed by
+ * its build and where it is: a helper still running from another copy of the
+ * app, or one compiled here from the same source, is not the one asked for.
+ * Undefined otherwise, and the helper is then built from source.
+ */
+export function bundledMacHelper(env: NodeJS.ProcessEnv): MacHelperPaths | undefined {
+	const named = env[MAC_HELPER_APP_ENV]?.trim()
+	if (!named) return undefined
+	const bundle = resolve(named)
+	let plist: string
+	try {
+		plist = readFileSync(join(bundle, 'Contents', 'Info.plist'), 'utf8')
+	} catch {
+		return undefined
+	}
+	const value = (key: string): string | undefined =>
+		new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(plist)?.[1]
+	const build = value('CFBundleVersion')
+	const executable = join(bundle, 'Contents', 'MacOS', EXECUTABLE)
+	if (value('CFBundleIdentifier') !== MAC_HELPER_BUNDLE_ID) return undefined
+	if (!build || !/^[0-9a-f]{16}$/u.test(build) || !existsSync(executable)) return undefined
+	const paths = macHelperPaths(env, build)
+	const copy = createHash('sha256').update(`${build}\0${bundle}`).digest('hex').slice(0, 8)
+	return {
+		...paths,
+		bundle,
+		executable,
+		socket: join(dirname(paths.socket), `b-${copy}.sock`),
+		// Never written: what a build from source recorded is not about this app.
+		state: join(paths.root, 'bundled-helper.json'),
 	}
 }
 
@@ -195,12 +236,24 @@ const NO_IDENTITY_NOTICE = (reason: string): string =>
 	`Namzu could not make its local signing identity (${reason.slice(0, 200)}), so the macOS helper is signed ad hoc. macOS 27 does not trust an ad-hoc app even with its switch on, and an older macOS asks for the switches again after every rebuild.`
 
 /**
+ * Whether a helper compiled here is kept beside the carried one. macOS knows both by one name but ties
+ * a permission to the signer, so its row in System Settings can be on and not count for the carried one.
+ */
+export function olderMacHelper(env: NodeJS.ProcessEnv): boolean {
+	const carried = bundledMacHelper(env)
+	const built = macHelperPaths(env, '')
+	return carried !== undefined && carried.bundle !== built.bundle && existsSync(built.executable)
+}
+
+/**
  * The helper's paths, compiling and signing it first when this source has
  * not been built on this machine. Throws {@link A11yError} (`no_compiler`,
  * `build_failed`) with what the person can do.
  */
-/** The helper of this source where it is already built, without building anything. */
+/** The helper that is carried, or that of this source where already built; nothing is built. */
 export function builtMacHelper(env: NodeJS.ProcessEnv): MacHelperPaths | undefined {
+	const bundled = bundledMacHelper(env)
+	if (bundled) return bundled
 	const source = readFileSync(macHelperSourcePath(), 'utf8')
 	const paths = macHelperPaths(env, macHelperSourceHash(source))
 	return existsSync(paths.executable) && readState(paths.state)?.hash === paths.hash
@@ -209,6 +262,11 @@ export function builtMacHelper(env: NodeJS.ProcessEnv): MacHelperPaths | undefin
 }
 
 export async function ensureMacHelper(options: EnsureMacHelperOptions): Promise<MacHelperPaths> {
+	const bundled = bundledMacHelper(options.env)
+	if (bundled) {
+		mkdirSync(bundled.root, { recursive: true, mode: 0o700 })
+		return bundled
+	}
 	const source = readFileSync(options.sourcePath ?? macHelperSourcePath(), 'utf8')
 	const paths = macHelperPaths(options.env, macHelperSourceHash(source))
 	const run = options.run ?? runCommand
@@ -538,6 +596,8 @@ export async function connectMacHelper(options: ConnectMacHelperOptions): Promis
 	// LaunchServices otherwise reactivates the previous build, whose socket
 	// belongs to another hash. Serialize cold starts with builds and recheck
 	// after acquiring the lock so two clients cannot replace a live socket.
+	// A carried helper was never built here, so its folder may not exist yet.
+	mkdirSync(options.paths.root, { recursive: true, mode: 0o700 })
 	const release = await takeBuildLock(options.paths.root, () => false, options.signal)
 	try {
 		const existing = await tryConnect(options.paths.socket)

@@ -422,6 +422,14 @@ export {
 	type NodeOnPathOptions,
 } from './utils/node-on-path.js'
 
+// The PATH of the person's login shell, for a program that was started without it.
+export {
+	loginPathDisabled,
+	mergeLoginPath,
+	readLoginPath,
+	type LoginPathReadOptions,
+} from './utils/login-path.js'
+
 // The document runtime (Python and its libraries) shipped with Desktop or
 // installed under ~/.namzu/runtimes/python: found, checked, put on a shell
 // command's PATH.

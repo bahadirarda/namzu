@@ -16,6 +16,7 @@ import {
 	execHostShell,
 	handedOffMessage,
 } from '../bash.js'
+import { BROAD_SEARCH_NOTE } from '../search-root-note.js'
 
 const { startSpawn, stopTree } = vi.hoisted(() => ({
 	startSpawn: vi.fn(),
@@ -79,6 +80,24 @@ function turn(registry?: BackgroundJobRegistry, extra: Partial<ToolContext> = {}
 }
 
 describe('a running foreground command the person hands to the background', () => {
+	it('keeps the note on a search from the top of a disk, which no later result can add', async () => {
+		vi.useFakeTimers()
+		const registry = new BackgroundJobRegistry()
+		const child = runningCommand()
+		const pending = BashTool.execute(
+			{ command: 'find / -name x', timeout: 600_000 },
+			turn(registry),
+		)
+		vi.advanceTimersByTime(FOREGROUND_HANDOFF_AFTER_MS)
+		registry.backgroundForeground('turn-1', 'user')
+
+		const result = await pending
+
+		expect(result.data).toMatchObject({ background: true })
+		expect(result.output).toContain(BROAD_SEARCH_NOTE)
+		child.finish(0)
+	})
+
 	it('is offered only once it has run for two seconds', async () => {
 		vi.useFakeTimers()
 		const registry = new BackgroundJobRegistry()

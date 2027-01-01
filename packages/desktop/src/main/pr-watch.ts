@@ -7,6 +7,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import type { PrReviewView } from '../shared/pr-review-protocol.js'
 import { PR_WATCH_OFF, type PrWatchChange, type PrWatchView } from '../shared/pr-watch-protocol.js'
+import type { MessageNotice } from '../shared/protocol.js'
 
 const FIRST_LOOK_MS = 15_000
 const LOOK_MS = 60_000
@@ -44,11 +45,15 @@ export interface PrWatchHost {
 	shown: (sessionId: string) => boolean
 	/** Whether some window is in front. */
 	focused: () => boolean
-	/** `pasted` marks what GitHub said, apart from the watch's own words. */
+	/**
+	 * `pasted` marks what GitHub said, apart from the watch's own words. `notice` names the news,
+	 * which is what the conversation shows.
+	 */
 	send: (
 		sessionId: string,
 		message: string,
 		pasted: { start: number; end: number }[],
+		notice: MessageNotice,
 	) => Promise<unknown>
 	/**
 	 * Archives the conversation; the engine ends its development servers with that. Nothing is
@@ -107,7 +112,12 @@ function itemsOf(review: Extract<PrReviewView, { ok: true }>): Item[] {
 export function watchMessage(
 	number: number,
 	items: readonly Item[],
-): { message: string; pasted: { start: number; end: number }[]; sent: Item[] } {
+): {
+	message: string
+	pasted: { start: number; end: number }[]
+	sent: Item[]
+	notice: MessageNotice
+} {
 	const sent: Item[] = []
 	let size = 0
 	for (const item of items) {
@@ -130,6 +140,7 @@ export function watchMessage(
 	const start = opening.length + 2
 	return {
 		sent,
+		notice: { kind: 'pull-request', news: [...new Set(sent.map((item) => item.heading))] },
 		message: [opening, said, closing].join('\n\n'),
 		pasted: said ? [{ start, end: start + said.length }] : [],
 	}
@@ -341,9 +352,9 @@ export class PrWatch {
 		if (this.watches.get(sessionId) !== watch || watch.paused) return
 		// Moved into a worktree of its own: a fix made now would be made on another branch.
 		if (this.host.worksAt(sessionId) !== watch.projectId) return
-		const { message, pasted, sent } = watchMessage(watch.number, fresh)
+		const { message, pasted, sent, notice } = watchMessage(watch.number, fresh)
 		if (!sent.length) return
-		await this.host.send(sessionId, message, pasted)
+		await this.host.send(sessionId, message, pasted, notice)
 		if (sent.some((item) => item.heading === 'checks')) this.held.delete(sessionId)
 		// A switch pressed while the message went replaced the watch: it has been told all the same.
 		const current = this.watches.get(sessionId)

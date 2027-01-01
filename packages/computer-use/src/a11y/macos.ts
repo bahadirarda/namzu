@@ -35,6 +35,7 @@ import {
 	builtMacHelper,
 	connectMacHelper,
 	ensureMacHelper,
+	olderMacHelper,
 	socketProcess,
 } from './macos-helper.js'
 import { macAccessibilityName } from './macos-permission-name.js'
@@ -2698,13 +2699,21 @@ async function openVerifiedMacHelper({
 /**
  * Prepare the same helper as a computer task and read both switches without asking for access.
  * The bundle a person can drag into System Settings comes from the build, never from the socket.
+ * `olderHelper` is there when a missing permission may be on for a helper compiled here before the
+ * carried one: its row in the list has to go before the carried one can be added.
  */
-export async function readMacHelperPermissions(
-	options: { env?: NodeJS.ProcessEnv } = {},
-): Promise<{ bundle: string; accessibility: boolean; screenCapture: boolean }> {
+export async function readMacHelperPermissions(options: { env?: NodeJS.ProcessEnv } = {}): Promise<{
+	bundle: string
+	accessibility: boolean
+	screenCapture: boolean
+	olderHelper?: true
+}> {
 	const { host, ...permissions } = await openVerifiedMacHelper(options)
 	await host.close()
-	return permissions
+	const missing = !permissions.accessibility || !permissions.screenCapture
+	return missing && olderMacHelper(options.env ?? process.env)
+		? { ...permissions, olderHelper: true }
+		: permissions
 }
 
 /**

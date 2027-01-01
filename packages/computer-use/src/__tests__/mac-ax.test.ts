@@ -202,6 +202,16 @@ describe('verified macOS helper connection', () => {
 		])
 	})
 
+	it('tells of an older helper only while a permission is missing', async () => {
+		const { env, reply, helper } = fixture()
+		const older = vi.spyOn(macHelper, 'olderMacHelper').mockReturnValue(true)
+		onTestFinished(() => older.mockRestore())
+		await expect(readMacHelperPermissions({ env })).resolves.toMatchObject({ olderHelper: true })
+		reply.screenCapture = true
+		helper.asked.length = 0
+		await expect(readMacHelperPermissions({ env })).resolves.not.toHaveProperty('olderHelper')
+	})
+
 	it.each([{ bundleId: 'other.app' }, { path: '/Other.app' }])(
 		'rejects a reply from another app and releases the connection (%j)',
 		async (other) => {

@@ -46,3 +46,8 @@ export function meteredLine(state: MeteredState): string {
 export function trayName(platform: string): string {
 	return platform === 'darwin' ? 'Menu bar' : 'System tray'
 }
+
+/** What its icon does on macOS, where the app stays running without a window either way. */
+export function trayHelp(platform: string): string | undefined {
+	return platform === 'darwin' ? 'Show the Namzu icon in the menu bar.' : undefined
+}

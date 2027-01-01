@@ -485,7 +485,8 @@ const NOT_FOUND =
 
 /** The sentence and exit status for a git run that failed. */
 export function explainGitFailure(run: GitRun, url: string, timeoutMs: number): FetchError {
-	if (run.missing)
+	// A shell's answer for a program that is not there; git itself never ends with it.
+	if (run.missing || run.code === 127)
 		return new FetchError(
 			EXIT_UNAVAILABLE,
 			'Git is needed for this address. Install Git and run the command again.',

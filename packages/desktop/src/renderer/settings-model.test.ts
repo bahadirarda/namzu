@@ -216,6 +216,13 @@ describe('where the Desktop rows sit', () => {
 		expect(entryIsDrawn('keep-engine', { ...windows, canFetchEngines: false })).toBe(false)
 		expect(entryIsDrawn('cfg-disableHooks', windows)).toBe(false)
 		expect(entryIsDrawn('theme', windows)).toBe(true)
+		const on = (platform: string) => ({
+			...facts,
+			shells: null,
+			os: { platform, tray: { shown: true } },
+		})
+		expect(entryIsDrawn('screen-recording', on('win32'))).toBe(true)
+		expect(entryIsDrawn('screen-recording', on('darwin'))).toBe(false)
 		// The row is drawn only where there is a shell to choose, so its words say what it does.
 		expect(SETTINGS_ENTRIES.find((entry) => entry.id === 'terminal-shell')?.description).toMatch(
 			/^The shell new terminal tabs open\.$/,

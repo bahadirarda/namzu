@@ -73,7 +73,7 @@ function setup(first: Partial<Review> = {}) {
 		busy: () => world.busy,
 		shown: () => world.shown,
 		focused: () => world.focused,
-		send: vi.fn(async (_id: string, _message: string, _pasted: unknown) => {}),
+		send: vi.fn(async (_id: string, _message: string, _pasted: unknown, _notice: unknown) => {}),
 		archive: vi.fn(async (_id: string, _stillWanted: () => boolean) => {}),
 	} satisfies PrWatchHost
 	watch = new PrWatch(host)

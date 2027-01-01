@@ -3,8 +3,8 @@
  * install/uninstall against a recording command runner.
  */
 
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { detectPlatform } from '../service/detect.js'
 import {
@@ -14,7 +14,13 @@ import {
 	stopService,
 	uninstallService,
 } from '../service/index.js'
-import { launchdLabel, launchdPlist } from '../service/launchd.js'
+import {
+	installLaunchd,
+	launchdLabel,
+	launchdPlist,
+	stopLaunchd,
+	uninstallLaunchd,
+} from '../service/launchd.js'
 import { readManifest } from '../service/manifest.js'
 import { defaultServiceName } from '../service/names.js'
 import { checkWslPath, systemdWord, windowsArgument } from '../service/quote.js'
@@ -208,7 +214,7 @@ describe('stop keeps the scheduler stopped across a login', () => {
 			const calls: string[] = []
 			const run: CommandRunner = async (cmd, args) => {
 				calls.push([cmd, ...args].join(' '))
-				return { code: 0, stdout: '', stderr: '' }
+				return { code: args[0] === 'print' ? 113 : 0, stdout: '', stderr: '' }
 			}
 			const ctx = { paths: sb.paths, run, env: {}, version: 't' }
 			const manifest = stopStartManifest(sb, platform)
@@ -219,6 +225,7 @@ describe('stop keeps the scheduler stopped across a login', () => {
 					: [
 							'launchctl disable gui/501/com.namzu.test',
 							'launchctl bootout gui/501/com.namzu.test',
+							'launchctl print gui/501/com.namzu.test',
 						],
 			)
 			calls.length = 0
@@ -245,6 +252,130 @@ describe('launchd', () => {
 		expect(plist).toContain('<key>ThrottleInterval</key>\n\t<integer>10</integer>')
 		expect(plist).toContain('<string>/Users/a/&lt;&amp;&gt;</string>')
 		expect(launchdLabel('namzu-scheduler-1a2b3c4d')).toBe('com.namzu.scheduler-1a2b3c4d')
+	})
+
+	it('starts the desktop app as a Node, with the PATH and the helper the app gave its engine', async () => {
+		const app = {
+			node: '/Applications/Namzu.app/Contents/MacOS/Namzu',
+			bin: '/Applications/Namzu.app/Contents/Resources/cli/dist/bin.js',
+			namzuHome: join(sb.root, 'fresh-home'),
+		}
+		const helper = '/Applications/Namzu.app/Contents/Helpers/Namzu Computer Use.app'
+		const env = {
+			ELECTRON_RUN_AS_NODE: '1',
+			PATH: '/opt/homebrew/bin:/usr/bin',
+			NAMZU_MAC_HELPER: helper,
+			OTHER_KEY: 'secret',
+		}
+		const calls: string[] = []
+		const plistPath = join(sb.root, 'agents', 'com.namzu.test.plist')
+		const run: CommandRunner = async (cmd, args) => {
+			calls.push([cmd, ...args].join(' '))
+			return { code: args[0] === 'print' ? 113 : 0, stdout: '', stderr: '' }
+		}
+		await installLaunchd('com.namzu.test', app, { run, uid: 501, env }, plistPath)
+		const plist = readFileSync(plistPath, 'utf8')
+		// launchd makes the log files it is told of, not their folder.
+		const log = plist.match(/<key>StandardErrorPath<\/key>\n\t<string>([^<]+)<\/string>/)?.[1]
+		expect(existsSync(dirname(log ?? ''))).toBe(true)
+		for (const [name, value] of Object.entries({ NAMZU_HOME: app.namzuHome, ...env })) {
+			const line = `<key>${name}</key>\n\t\t<string>${value}</string>`
+			if (name === 'OTHER_KEY') expect(plist).not.toContain(name)
+			else expect(plist).toContain(line)
+		}
+		// Turned off before, the label is still disabled, and launchd loads no disabled one.
+		expect(calls).toEqual([
+			'launchctl bootout gui/501/com.namzu.test',
+			'launchctl print gui/501/com.namzu.test',
+			'launchctl enable gui/501/com.namzu.test',
+			`launchctl bootstrap gui/501 ${plistPath}`,
+		])
+	})
+
+	/** launchd while a daemon is ending: `bootout` returns with 36 and the label stays for `looks` looks. */
+	const ending = (looks: number) => {
+		const calls: string[] = []
+		let left = looks
+		const run: CommandRunner = async (_cmd, args) => {
+			calls.push(args[0] ?? '')
+			if (args[0] === 'bootout') return { code: left > 0 ? 36 : 3, stdout: '', stderr: '' }
+			if (args[0] === 'print') return { code: left > 0 ? 0 : 113, stdout: '', stderr: '' }
+			// A label launchd still holds is not loaded again.
+			if (args[0] === 'bootstrap') return { code: left > 0 ? 5 : 0, stdout: '', stderr: '' }
+			return { code: 0, stdout: '', stderr: '' }
+		}
+		const pause = async () => {
+			calls.push('pause')
+			left -= 1
+		}
+		return { calls, steps: { run, uid: 501, pause } }
+	}
+
+	it('waits for a daemon that is still ending before it says so or loads it again', async () => {
+		const plistPath = join(sb.root, 'agents', 'com.namzu.test.plist')
+		const stopped = ending(2)
+		expect(await stopLaunchd('com.namzu.test', 'gui/501', stopped.steps)).toEqual([])
+		expect(stopped.calls.filter((call) => call === 'pause')).toHaveLength(2)
+
+		const home = { ...program, namzuHome: join(sb.root, 'fresh-home') }
+		const again = ending(2)
+		expect(await installLaunchd('com.namzu.test', home, again.steps, plistPath)).toEqual({
+			domain: 'gui/501',
+			problems: [],
+		})
+
+		const removed = ending(2)
+		expect(await uninstallLaunchd('com.namzu.test', 'gui/501', removed.steps, plistPath)).toEqual(
+			[],
+		)
+		expect(existsSync(plistPath)).toBe(false)
+	})
+
+	it('says so when the daemon never ends', async () => {
+		const stuck = ending(Number.POSITIVE_INFINITY)
+		expect(await stopLaunchd('com.namzu.test', 'gui/501', stuck.steps)).toEqual([
+			'com.namzu.test is still running',
+		])
+		expect(
+			await uninstallLaunchd('com.namzu.test', 'gui/501', stuck.steps, join(sb.root, 'none')),
+		).toEqual(['com.namzu.test is still loaded in gui/501'])
+	})
+
+	it('tells a daemon under a plain Node its home only', () => {
+		const plist = launchdPlist('com.namzu.test', program, {
+			PATH: '/usr/bin',
+			NAMZU_MAC_HELPER: '/x',
+		})
+		expect(plist.match(/<key>[A-Z_]+<\/key>/g)).toEqual(['<key>NAMZU_HOME</key>'])
+	})
+
+	it('refuses a copy of the app that is gone later, and writes nothing', async () => {
+		const calls: string[] = []
+		const run: CommandRunner = async (cmd) => {
+			calls.push(cmd)
+			return { code: 0, stdout: '', stderr: '' }
+		}
+		for (const root of [
+			'/private/var/folders/x/T/AppTranslocation/1A2B/d/Namzu.app',
+			'/Volumes/Namzu 1.2.3/Namzu.app',
+		])
+			await expect(
+				installService(
+					{ paths: sb.paths, run, env: { ELECTRON_RUN_AS_NODE: '1' }, version: 't' },
+					{
+						platform: 'launchd',
+						name: 'namzu-test',
+						program: {
+							node: `${root}/Contents/MacOS/Namzu`,
+							bin: `${root}/Contents/Resources/cli/dist/bin.js`,
+							namzuHome: sb.home,
+						},
+						readOnly: () => true,
+					},
+				),
+			).rejects.toThrow(/Move it to Applications/)
+		expect(calls).toEqual([])
+		expect(readManifest(sb.paths)).toBeUndefined()
 	})
 })
 

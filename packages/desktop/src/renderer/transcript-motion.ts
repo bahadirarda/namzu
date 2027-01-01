@@ -182,6 +182,10 @@ export interface LiveIndicator {
 	gap?: true
 }
 
+/** A hook that runs when a reply ends is named once it has run this long. */
+export const STOP_HOOKS_SHOWN_MS = 1_000
+export const STOP_HOOKS_RUNNING = 'Running Stop hooks…'
+
 /** The word for an open thought, on the live line. */
 export const THINKING = 'Thinking'
 
@@ -250,6 +254,8 @@ export function liveIndicator(
 	// line, whose words would otherwise change with every short thought of the reply.
 	if (step && !step.detached)
 		return say(step.label, step.state === 'waiting' ? still : { step: true })
+	if (thread.stopHooks && (input.now ?? Date.now()) - thread.stopHooks.since >= STOP_HOOKS_SHOWN_MS)
+		return say(STOP_HOOKS_RUNNING)
 	if (slow && phase === 'working') return say(SLOW_REPLY)
 	if (thinking) return say(THINKING)
 	return say(quiet, phase === 'responding' ? {} : { gap: true })
@@ -292,6 +298,7 @@ export function useSlowReply(thread: ThreadState, on = true): boolean {
 		(phase === 'idle' ||
 			phase === 'waiting' ||
 			thread.providerWait !== undefined ||
+			thread.stopHooks !== undefined ||
 			thread.compaction?.state === 'running' ||
 			thread.activity?.phase === 'tool-input' ||
 			thread.reviewing !== undefined ||

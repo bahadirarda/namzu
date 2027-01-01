@@ -360,6 +360,17 @@ export function toAcpSessionUpdate(
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 			}
 
+		// A reply's own end only: a delegated agent's hooks are not this reply's.
+		case 'plugin_hook_executing':
+		case 'plugin_hook_completed':
+			return event.hookEvent === 'turn_end' && !event.lineage
+				? {
+						kind: 'stop_hook',
+						running: event.type === 'plugin_hook_executing',
+						...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+					}
+				: null
+
 		case 'capability_warning':
 			// Only the one a person must read: their own pictures left out of a request.
 			return event.contentSource === 'media-budget'

@@ -36,6 +36,7 @@ export type {
 	MacTreeRequest,
 } from './macos.js'
 export {
+	MAC_HELPER_APP_ENV,
 	MAC_HELPER_BUNDLE_ID,
 	MAC_HELPER_NAME,
 	ensureMacHelper,

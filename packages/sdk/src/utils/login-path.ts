@@ -97,7 +97,9 @@ export function readLoginPath(options: LoginPathReadOptions = {}): Promise<strin
 				// started in (an env loader, a version switcher) must not read a project it
 				// has not been told to trust.
 				cwd: startDirectory(env),
-				env: { ...env },
+				// A shell framework's check for its own update asks a question or the
+				// network first, and nobody is there to answer.
+				env: { ...env, DISABLE_AUTO_UPDATE: 'true' },
 				windowsHide: true,
 			})
 		} catch (error) {

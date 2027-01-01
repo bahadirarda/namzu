@@ -44,4 +44,13 @@ describe("a scheduled run's PATH", () => {
 		expect(env.PATH).not.toContain('/win/c')
 		expect(env.NAMZU_HOME).toBe('/tmp/namzu-home')
 	})
+
+	it('passes on the screen control helper a Mac app carries, and no other setting', () => {
+		const env = childEnvironment(
+			{ PATH: '/usr/bin', NAMZU_MAC_HELPER: '/Applications/H.app', NAMZU_OTHER: '1' },
+			'/tmp/namzu-home',
+		)
+		expect(env.NAMZU_MAC_HELPER).toBe('/Applications/H.app')
+		expect(env.NAMZU_OTHER).toBeUndefined()
+	})
 })

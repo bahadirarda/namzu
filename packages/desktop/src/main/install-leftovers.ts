@@ -1,5 +1,4 @@
 import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
 import { compareVersions } from './update-attempt.js'
 
 /**
@@ -109,16 +108,19 @@ export function removeInstallLeftovers(
 	return { removed, failed }
 }
 
+/** In `%LOCALAPPDATA%\namzu-updater`. */
 export const installerLogFile = 'installer.log'
+/** In the cache folder of the program that puts the new copy in place on a Mac. */
+export const macInstallerLogFile = 'ShipIt_stderr.log'
 
-/** The last lines the installer wrote (`%LOCALAPPDATA%\namzu-updater\installer.log`), or undefined when there is no log. */
+/** The last lines the installer wrote, or undefined when there is no log. */
 export function readInstallerLogTail(
-	updaterDir: string,
+	file: string,
 	lines = 12,
 	read: (path: string) => string = (path) => readFileSync(path, 'utf8'),
 ): string | undefined {
 	try {
-		const text = read(join(updaterDir, installerLogFile))
+		const text = read(file)
 			.split(/\r?\n/)
 			.filter((line) => line.trim() !== '')
 		if (text.length === 0) return undefined
@@ -128,8 +130,12 @@ export function readInstallerLogTail(
 	}
 }
 
-/** True when the last installer run said it put the previous copy back. */
+/** True when the last installer run said the previous copy is still the one in place. */
 export function installerRolledBack(tail: string | undefined): boolean {
 	if (!tail) return false
-	return tail.split('\n').some((line) => /rolled back|gave up|not enough free space/.test(line))
+	return tail
+		.split('\n')
+		.some((line) =>
+			/rolled back|gave up|not enough free space|Installation error:|aborting update/.test(line),
+		)
 }

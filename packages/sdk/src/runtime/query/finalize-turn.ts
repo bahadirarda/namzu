@@ -8,6 +8,7 @@ import type { TurnContext } from './context.js'
 import type { EventTranslator } from './events.js'
 import { runOutputGuardrails } from './guardrails.js'
 import type { QueryParams } from './index.js'
+import { yieldingPendingWhile } from './iteration/phases/context.js'
 import { applyLifecycleHookResults, lastAssistantMessageField } from './plugin-hooks.js'
 import type { ResultAssembler } from './result.js'
 
@@ -84,15 +85,23 @@ export async function* finalizeTurn(
 	} = finalization
 
 	if (params.pluginManager && finalization.turnEndHooksFired?.() !== true) {
-		const hookResults = await params.pluginManager.executeHooks(
-			'turn_end',
+		// Passed on while the hooks still run, so a reader can say that one of them does.
+		const hookResults = yield* yieldingPendingWhile(
 			{
-				sessionId: ctx.sessionId,
-				turnId: ctx.turnId,
-				...lastAssistantMessageField(ctx.recorder.messages),
-				signal: ctx.abortController.signal,
+				onPendingEvents: (listener) => eventTranslator.onPendingEvents(listener),
+				drainPending: () => eventTranslator.drainPending(),
+				abortController: ctx.abortController,
 			},
-			eventTranslator.emitEvent,
+			params.pluginManager.executeHooks(
+				'turn_end',
+				{
+					sessionId: ctx.sessionId,
+					turnId: ctx.turnId,
+					...lastAssistantMessageField(ctx.recorder.messages),
+					signal: ctx.abortController.signal,
+				},
+				eventTranslator.emitEvent,
+			),
 		)
 		applyLifecycleHookResults('turn_end', hookResults)
 		yield* eventTranslator.drainPending()

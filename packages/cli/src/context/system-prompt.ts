@@ -39,6 +39,7 @@ import {
 	NAMZU_PLAN_FILE_DOCTRINE,
 	NAMZU_PLAN_MODE_DOCTRINE,
 	NAMZU_WORKING_DOCTRINE,
+	fitFileToolRules,
 	unansweredRules,
 } from './doctrine.js'
 import { AGENT_LAUNCH_TOOL, composeIdentity } from './identity.js'
@@ -398,15 +399,6 @@ export function attributionNote(text: string | undefined): string | undefined {
 	return `### Commit and pull request text\n- When you write a commit message or a pull request description at the person's request, end it with this text on its own lines, exactly as given:\n${line}`
 }
 
-// The dedicated-tool advice compares file tools with shell equivalents.
-function filterFileToolGuidance(doctrine: string, toolOffered: (name: string) => boolean): string {
-	const fileTools = ['read', 'grep', 'glob', 'edit', 'write', 'bash']
-	return doctrine
-		.split('\n')
-		.filter((line) => fileTools.every((name) => !line.includes(`\`${name}\``) || toolOffered(name)))
-		.join('\n')
-}
-
 export function composeSessionSystemPrompt(input: SessionPromptInput): string | undefined {
 	// `--system-prompt`: the person's text stands where Namzu's identity, working
 	// rules, guidance and environment sections would. What this turn itself adds
@@ -428,9 +420,7 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 			input.hostName,
 			input.agentName ?? activeAgentName(),
 		),
-		toolOffered
-			? filterFileToolGuidance(NAMZU_WORKING_DOCTRINE, toolOffered)
-			: NAMZU_WORKING_DOCTRINE,
+		toolOffered ? fitFileToolRules(NAMZU_WORKING_DOCTRINE, toolOffered) : NAMZU_WORKING_DOCTRINE,
 		input.nobodyToAsk
 			? unansweredRules('Nobody can answer during this run.', { handBack: input.handBack })
 			: undefined,

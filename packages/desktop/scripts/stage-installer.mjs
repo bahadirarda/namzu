@@ -1,8 +1,8 @@
-// Assemble the flat project that electron-builder packages into the Windows installer.
+// Assemble the flat project that electron-builder packages into the Windows installer or the Mac app.
 //
 //   node scripts/stage-installer.mjs <out-dir> [--runtime-dir <built runtime folder>]
 //                                    [--pal-computer-image <file> [--pal-computer-manifest <file>]]
-//                                    [--target win32-x64]
+//                                    [--target win32-x64|darwin-arm64|darwin-x64]
 //
 // <out-dir> receives: build/ (the app icon), package.json (generated from this package, same version), dist/ (the built
 // desktop), node_modules/ (the main process's runtime dependencies), electron-builder.yml,
@@ -15,6 +15,8 @@
 // packages/sandbox/local-computer/build-image.mjs; the archive is checked against it here but is not
 // staged: it is a release asset of its own that the app downloads the first time a Pal's computer is
 // needed).
+// A Mac target (on a Mac, for swiftc) has no Windows program and no Pal computer manifest; it has
+// extra/mac-helper, the screen control helper built (stage-mac-helper.mjs).
 // Nothing is written inside the repository. Run `pnpm -r build` first.
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -38,6 +40,7 @@ import { stageToolchain } from './stage-toolchain.mjs'
 import { kernelJsonText, readKernelFacts } from './kernel/facts.mjs'
 import { isDeadWeight, prune, pruneDeadWeight, stageCliFolder } from './kernel/stage-cli.mjs'
 import { parseTarget, pruneForeignPrebuilds } from './lean-cli.mjs'
+import { stageMacHelper } from './stage-mac-helper.mjs'
 import { stageRuntime } from './stage-runtime.mjs'
 
 export { isDeadWeight, pruneDeadWeight, stageRuntime }
@@ -161,6 +164,8 @@ const run = (program, args, options = {}) =>
 	execFileSync(program, args, { stdio: 'inherit', ...options })
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
 
+const TARGETS = ['win32-x64', 'darwin-arm64', 'darwin-x64']
+
 /** Arguments of this script. Pure, so the flags are tested without staging anything. */
 export function parseArguments(args) {
 	const options = {
@@ -188,8 +193,9 @@ export function parseArguments(args) {
 		const value = args[index + 1]
 		if (value === undefined || value.startsWith('--')) throw new Error(`${args[index]} needs a file.`)
 		if (key === 'target') {
-			if (value !== 'win32-x64')
-				throw new Error(`Unsupported installer target ${value}. Use win32-x64.`)
+			if (!TARGETS.includes(value))
+				throw new Error(`Unsupported installer target ${value}. Use ${TARGETS.join(', ')}.`)
+			options.target = parseTarget(value)
 		} else {
 			options[key] = resolve(value)
 		}
@@ -197,7 +203,7 @@ export function parseArguments(args) {
 	}
 	if (positional.length !== 1)
 		throw new Error(
-			'Usage: stage-installer.mjs <out-dir> [--runtime-dir <folder>] [--pal-computer-image <file> [--pal-computer-manifest <file>]] [--updater <namzu-updater.exe>] [--target win32-x64]',
+			'Usage: stage-installer.mjs <out-dir> [--runtime-dir <folder>] [--pal-computer-image <file> [--pal-computer-manifest <file>]] [--updater <namzu-updater.exe>] [--target win32-x64|darwin-arm64|darwin-x64]',
 		)
 	if (options.palComputerManifest && !options.palComputerImage)
 		throw new Error('--pal-computer-manifest needs --pal-computer-image.')
@@ -325,13 +331,14 @@ async function main() {
 	cpSync(join(pkgRoot, 'build'), join(out, 'build'), { recursive: true })
 	cpSync(join(pkgRoot, 'electron-builder.yml'), join(out, 'electron-builder.yml'))
 	cpSync(join(pkgRoot, 'scripts/installer-after-pack.cjs'), join(out, 'installer-after-pack.cjs'))
+	cpSync(join(pkgRoot, 'scripts/mac-sign.cjs'), join(out, 'mac-sign.cjs'))
 	cpSync(join(pkgRoot, 'scripts/packed-smoke.mjs'), join(out, 'packed-smoke.mjs'))
 	cpSync(join(pkgRoot, 'scripts/patch-installer-template.mjs'), join(out, 'patch-installer-template.mjs'))
 	cpSync(join(pkgRoot, 'dist/main/kernel/native-probe.mjs'), join(out, 'native-probe.mjs'))
 	cpSync(join(pkgRoot, 'scripts/check-packed.mjs'), join(out, 'check-packed.mjs'))
 	// check-packed.mjs reads the list of bundled programs, so the staged project carries it too.
 	cpSync(join(pkgRoot, 'scripts/bundled-programs.mjs'), join(out, 'bundled-programs.mjs'))
-	// The installer is for --target (Windows x64 by default) whatever machine stages it, so the
+	// The package is for --target (Windows x64 by default) whatever machine stages it, so the
 	// platform-specific optional packages (the speech engine's native addon) are chosen for it, not
 	// for this host.
 	run('npm', npmInstallArguments(target), { cwd: out })
@@ -371,11 +378,14 @@ async function main() {
 		`${JSON.stringify({ target: targetName, natives: report.natives, requiredFiles: [...STAGED_CLI_FILES, ripgrepRequiredFile(target)] }, null, 2)}\n`,
 	)
 
-	// 3. The Pal computer image, when this build carries one.
-	const palComputer = stagePalComputer(out, palComputerImage, palComputerManifest)
+	const windows = target.platform === 'win32'
 
-	// 3b. The swap helper, when this build carries one.
-	const hasUpdater = stageUpdater(out, updater)
+	// 3. The Pal computer image, when this build carries one (Windows; elsewhere the engine uses
+	// Docker and reads no bundled manifest).
+	const palComputer = windows ? stagePalComputer(out, palComputerImage, palComputerManifest) : undefined
+
+	// 3b. The swap helper, when this build carries one (Windows; a Mac updates through Squirrel.Mac).
+	const hasUpdater = windows && stageUpdater(out, updater)
 
 	// 4. The document runtime: CPython 3.12 and the document
 	// libraries, built for the target from pinned downloads, or a folder a build step already made.
@@ -384,13 +394,15 @@ async function main() {
 	// 5. The toolchain: node, npm and npx for tool servers, and a portable Git on Windows.
 	const toolchain = await stageToolchain(out, target)
 
-	// 6. The computer use driver (Windows): bundled so the first computer-use task needs no download.
-	const cuaDriverBytes = await stageCuaDriver(out, target)
+	// 6. Screen control: the pinned driver on Windows, bundled so the first task needs no download;
+	// the helper, built, on a Mac.
+	const cuaDriverBytes = windows ? await stageCuaDriver(out, target) : 0
+	const macHelper = target.platform === 'darwin' ? await stageMacHelper(out, target) : undefined
 
 	const imageMb = palComputer
 		? `; pal computer image ${(palComputer.compressedBytes / 1e6).toFixed(1)} MB (downloaded on first use, not in the installer)`
 		: ''
-	console.log(`Staged ${out} (version ${desktop.version}); document runtime ${(runtime.rawBytes / 1e6).toFixed(0)} MB; swap helper ${hasUpdater ? 'packed' : 'not packed'}; toolchain npm ${toolchain.npmMb} MB${toolchain.gitMb ? `, git ${toolchain.gitMb} MB` : ''}${cuaDriverBytes ? `; computer use driver ${(cuaDriverBytes / 1e6).toFixed(1)} MB` : ''}${imageMb}`)
+	console.log(`Staged ${out} (version ${desktop.version}, ${targetName}); document runtime ${(runtime.rawBytes / 1e6).toFixed(0)} MB; swap helper ${hasUpdater ? 'packed' : 'not packed'}; toolchain npm ${toolchain.npmMb} MB${toolchain.gitMb ? `, git ${toolchain.gitMb} MB` : ''}${cuaDriverBytes ? `; computer use driver ${(cuaDriverBytes / 1e6).toFixed(1)} MB` : ''}${macHelper ? `; screen control helper ${macHelper.hash}` : ''}${imageMb}`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main()

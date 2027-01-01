@@ -57,6 +57,19 @@ describe('a search from the top of a disk', () => {
 		'ls -R /',
 		'ls -lR $HOME',
 		'/usr/bin/find / -name x',
+		'grep -r foo /',
+		'grep -rn --include=*.ts foo ~',
+		'grep --recursive -e foo $HOME',
+		'egrep -R -m 1 foo /mnt',
+		'rg foo /',
+		'rg -g "*.ts" foo ~',
+		'rg -e foo $HOME',
+		'rg --files /',
+		// The value glued to the flag, ending on a letter that takes one itself.
+		'rg -tmd foo /',
+		'rg -g*.md -e foo /',
+		'rg -nt md foo /',
+		'cd /tmp && grep -rl foo / 2>/dev/null | head',
 	])('is pointed at grep and glob: %s', (line) => {
 		expect(broadSearchNote(line)).toMatch(/grep and glob/)
 	})
@@ -71,7 +84,16 @@ describe('a search from the top of a disk', () => {
 		'ls /',
 		'du -sh .',
 		'echo find /',
-		'grep -r foo /',
+		'grep foo /',
+		'grep -r / src',
+		'grep -rn -e / packages',
+		'grep -r foo .',
+		'rg / src',
+		'rg -A 2 / packages',
+		// The `f` and `e` in the type's name are not the `-f` or `-e` that gives the pattern.
+		'rg -tfish / src',
+		'rg --files-with-matches / src',
+		'rg foo',
 	])('is left alone: %s', (line) => {
 		expect(broadSearchNote(line)).toBeUndefined()
 	})

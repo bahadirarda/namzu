@@ -70,7 +70,7 @@ const CALL_SCOPED_READ_ONLY_TOOLS: ReadonlySet<string> = new Set(['bash'])
 
 /** What a read-only delegate is told when its call would change something. */
 export function readOnlyCallRefusal(toolName: string): string {
-	return `Not run: this agent is read-only, and this ${toolName} call is not one that only reads (it may write, install, start something or leave the sandbox). Run only commands that read, such as listing, searching, printing a file, git status, git log, git diff or a --version check. If the task needs a change, stop and tell your parent which change is needed, so it can hand the work to a general-purpose agent.`
+	return `Not run: this agent is read-only, and this ${toolName} call is not one that only reads (it may write, install, start something or leave the sandbox). Run only commands that read, such as listing, searching, printing a file, git status, git log, git diff or node --version. If the task needs a change, stop and tell your parent which change is needed, so it can hand the work to a general-purpose agent.`
 }
 
 /**

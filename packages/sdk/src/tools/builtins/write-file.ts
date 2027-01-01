@@ -30,7 +30,7 @@ const inputSchema = z
 			// model finds and a reviewer does not.
 			.refine((value) => value.trim().length > 0, 'Path must not be empty.')
 			.describe(
-				'Relative path to the file to write (e.g. "outputs/report.md"). Required. Must be a non-empty string.',
+				'Path to the file to write (absolute or relative), e.g. "outputs/report.md". Required, not empty.',
 			),
 		content: z
 			.string()
@@ -64,7 +64,7 @@ const modelInputSchema: Record<string, unknown> = {
 	properties: {
 		path: {
 			type: 'string',
-			description: 'Relative path to the file to write. Must not be empty.',
+			description: 'Path to the file to write (absolute or relative). Must not be empty.',
 		},
 		content: {
 			type: 'string',
@@ -79,7 +79,7 @@ const modelInputSchema: Record<string, unknown> = {
 export const WriteFileTool = defineTool({
 	name: 'write',
 	description:
-		'Writes a file to the local filesystem. Overwrites the existing file at the path if there is one.\n\n- If the file already exists, you must use the `read` tool on it first in this conversation, or this call will fail.\n- To modify an existing file, use `edit`: it only sends the diff and preserves the rest of the file byte-for-byte.\n- Use `write` to create a new file or to perform a deliberate full rewrite of a file you have already read.\n- Self-budget content/newStr under 12000 characters before emitting the tool call. For long content, write a smaller opening section, then use `edit` with insertLine: "end" to extend the file section by section. Chaining several `write` calls to one path loses content, because each overwrites the previous.\n- A `.ipynb` body must stay a valid notebook (JSON with cells, nbformat and metadata), or the write is refused.',
+		'Writes a file to the local filesystem. Overwrites the existing file at the path if there is one.\n\n- If the file already exists, you must have read it in this conversation, or this call will fail.\n- To modify an existing file, use `edit`: it only sends the diff and preserves the rest of the file byte-for-byte.\n- Use `write` to create a new file or to perform a deliberate full rewrite of a file you have already read.\n- Self-budget content/newStr under 12000 characters before emitting the tool call. For long content, write a smaller opening section, then use `edit` with insertLine: "end" to extend the file section by section. Chaining several `write` calls to one path loses content, because each overwrites the previous.\n- A `.ipynb` body must stay a valid notebook (JSON with cells, nbformat and metadata), or the write is refused.',
 	inputSchema,
 	modelInputSchema,
 	enforceModelInput: true,

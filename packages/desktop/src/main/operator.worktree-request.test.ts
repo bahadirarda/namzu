@@ -416,13 +416,20 @@ it('says a moved conversation works in its own copy, and keeps the engine up for
 })
 
 it('does not take a message of the pull request watch for one of the person’s', async () => {
-	const { owner, id, inside, until } = await setup('ok')
+	const { owner, id, events, inside, until, asked } = await setup('ok')
 	const personWrote = (owner as unknown as { personWrote: Set<string> }).personWrote
 	// The conversation asked to be archived once it is done with its work.
 	inside.selfArchive.add(id)
-	await owner.sendWatched(id, 'Auto-fix: a check failed.', [])
+	const notice = { kind: 'pull-request', news: ['checks'] }
+	await owner.sendWatched(id, 'Auto-fix: a check failed.', [], notice)
 	// The fixture's reply stands at an approval, so it is still under way here.
 	await until((event) => event.kind === 'permission')
+	// The window draws the news, and the engine keeps it with the message; the words are the same.
+	expect(events.find((event) => event.kind === 'prompt')).toMatchObject({
+		prompt: 'Auto-fix: a check failed.',
+		notice,
+	})
+	expect(asked('session/prompt')[0]).toMatchObject({ notice })
 	expect(inside.selfArchive.has(id)).toBe(true)
 	expect(personWrote.has(id)).toBe(false)
 	await owner.send(id, 'Mine')

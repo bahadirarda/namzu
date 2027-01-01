@@ -4717,6 +4717,7 @@ export function createCliAcpRuntime(
 				attachments,
 				options,
 				pasted,
+				notice,
 				command,
 				replaces,
 				cwd,
@@ -4996,12 +4997,14 @@ export function createCliAcpRuntime(
 								)
 				// The host checked the ranges against `prompt`; each gets its own nonce, kept
 				// with the message so every request and a resume frame it the same way.
-				const pastedMessage: Message = pasted?.length
+				const marked: Message = pasted?.length
 					? {
 							...typed,
 							pasted: pasted.map((range) => ({ ...range, nonce: newPasteNonce(prompt) })),
 						}
 					: typed
+				const pastedMessage: Message =
+					notice && marked.role === 'user' ? { ...marked, notice } : marked
 				// A message that replaces the last one starts from the conversation before it.
 				let history = cached as Message[]
 				if (takenFrom.has(sessionId) && record.conversations) {

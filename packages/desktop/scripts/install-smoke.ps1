@@ -166,9 +166,10 @@ function Get-Problems([int[]]$Tree) {
 }
 
 # The app's own log, one object per line it has written so far. A half-written last line is skipped.
+# The events come out one by one: call it as @(Read-Events ...), or one event alone has no Count.
 function Read-Events([string]$Path) {
 	$events = @()
-	if (-not (Test-Path -LiteralPath $Path)) { return ,$events }
+	if (-not (Test-Path -LiteralPath $Path)) { return }
 	$stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
 	try {
 		$reader = New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)
@@ -186,10 +187,12 @@ function Read-Events([string]$Path) {
 				Reason = [string]$o.attributes.'namzu.desktop.failure.reason'
 				Code = [string]$o.attributes.'namzu.desktop.failure.code'
 				ElapsedMs = $o.attributes.'namzu.desktop.elapsedMs'
+				Connection = [string]$o.attributes.'namzu.desktop.connection'
+				ExitCode = [string]$o.attributes.'namzu.desktop.exitCode'
 			}
 		} catch { }
 	}
-	return ,$events
+	return $events
 }
 
 # Events that mean the app did not come up, or came up broken. cli_closed is expected when the app is
@@ -199,9 +202,16 @@ $FailureEvents = @(
 	'renderer_load_failed', 'renderer_process_gone', 'renderer_failed', 'project_restore_failed'
 )
 # A clean machine has no account and the network is off. The app treats that as its normal first state
-# (an empty Pal list, an empty schedule), so any failure event here is a real fault.
+# (an empty Pal list, an empty schedule), so any failure event here is a real fault. The one close that
+# is none: the app put that engine to sleep first, and it ended with 0. Call it as @(Get-Failures ...).
 function Get-Failures($Events) {
-	return @($Events | Where-Object { $FailureEvents -contains $_.Name })
+	$asleep = @()
+	foreach ($e in $Events) {
+		if ($e.Name -eq 'engine_stopped' -and $e.Connection) { $asleep += $e.Connection }
+		if ($FailureEvents -notcontains $e.Name) { continue }
+		if ($e.Name -eq 'cli_closed' -and $e.ExitCode -eq '0' -and $asleep -contains $e.Connection) { continue }
+		$e
+	}
 }
 $ShutdownFailureEvents = @('unhandled_error', 'shutdown_failed')
 
@@ -584,7 +594,7 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', 
 	while ($true) {
 		$events = @(Read-Events $logPath)
 		$names = @($events | ForEach-Object { $_.Name })
-		$bad = Get-Failures $events
+		$bad = @(Get-Failures $events)
 		if ($bad.Count -gt 0) { throw ('the app logged {0}' -f (($bad | ForEach-Object { $_.Name + ' ' + $_.Operation + ' ' + $_.Reason + ' ' + $_.Code }) -join '; ')) }
 		$app.Refresh()
 		if ($app.HasExited) { throw ('the app exited (code {0}) before it was ready; it logged: {1}' -f $app.ExitCode, ($names -join ', ')) }
@@ -612,7 +622,7 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', 
 	if ($RequireScreenshot -and -not $shot.window) { [void]$failures.Add('no screenshot of the window could be taken: ' + $shot.note) }
 
 	# Whatever else arrived while the screenshot was taken counts too.
-	$bad = Get-Failures @(Read-Events $logPath)
+	$bad = @(Get-Failures @(Read-Events $logPath))
 	if ($bad.Count -gt 0) { [void]$failures.Add('the app logged ' + (($bad | ForEach-Object { $_.Name + ' ' + $_.Operation + ' ' + $_.Reason + ' ' + $_.Code }) -join '; ') + ' after it was ready') }
 
 	# --- stop by process id -----------------------------------------------------------------------

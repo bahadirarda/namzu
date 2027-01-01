@@ -116,9 +116,10 @@ describe('native first', () => {
 		const present = ['wl-copy', 'xclip', 'xsel']
 		const a = rig({ platform: 'linux', env, present })
 		await a.copier.copy('t')
+		// Both writes name the type, so it is not guessed from what was copied.
 		expect(a.calls.map((c) => [c.command, ...c.args])).toEqual([
-			['/bin/wl-copy'],
-			['/bin/wl-copy', '--primary'],
+			['/bin/wl-copy', '--type', 'text/plain'],
+			['/bin/wl-copy', '--primary', '--type', 'text/plain'],
 		])
 
 		const b = rig({ platform: 'linux', env, present, failing: ['wl-copy', 'xclip'] })

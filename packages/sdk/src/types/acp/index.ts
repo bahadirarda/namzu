@@ -1,6 +1,11 @@
 import type { ReviewMode } from '../../runtime/query/review-policy.js'
 import type { SerializableHostCommand } from '../command/index.js'
-import type { AssistantTextPart, DocumentAttachment, ImageAttachment } from '../message/index.js'
+import type {
+	AssistantTextPart,
+	DocumentAttachment,
+	ImageAttachment,
+	MessageNotice,
+} from '../message/index.js'
 import type { ReasoningEffort } from '../provider/chat.js'
 import type { ProviderErrorKind } from '../provider/error.js'
 import type { ProviderErrorCode } from '../provider/errors.js'
@@ -303,6 +308,12 @@ export interface AcpSessionPromptParams {
 	 */
 	readonly pasted?: readonly AcpPastedRange[]
 	/**
+	 * The host wrote this prompt from news it watches. It is kept with the message, so a view of the
+	 * saved conversation can draw the news and not the words. A host that does not read it keeps the
+	 * message as an ordinary one.
+	 */
+	readonly notice?: MessageNotice
+	/**
 	 * The line the person sent to run one of their own commands, `/name arguments`;
 	 * `prompt` starts with it. Sent only to a host that advertises `promptCommands`,
 	 * and only for a line the person submitted themselves: without it a prompt that
@@ -511,6 +522,16 @@ export type AcpSessionUpdate =
 			/** The command or path being judged; absent when the call has neither. */
 			readonly subject?: string
 			readonly status: 'started' | 'finished'
+			readonly turnId?: string
+	  }
+	/**
+	 * A hook that runs when a reply ends began (`running: true`) or finished. The fact
+	 * only: the hook's command, name and output are not carried. Every hook of the event
+	 * is told when it begins and again when it ends.
+	 */
+	| {
+			readonly kind: 'stop_hook'
+			readonly running: boolean
 			readonly turnId?: string
 	  }
 	/**

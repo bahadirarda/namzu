@@ -1058,6 +1058,8 @@ describe('the rows the system applies', () => {
 			}),
 		)
 		expect(mac).toContain('Menu bar')
+		expect(mac).toContain('Show the Namzu icon in the menu bar.')
+		expect(mac).not.toContain('when you close the window')
 		expect(mac).not.toContain('Pause downloads on low data')
 		const linux = renderToStaticMarkup(
 			createElement(DesktopSection, {

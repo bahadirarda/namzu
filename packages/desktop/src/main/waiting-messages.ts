@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { copyFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PASTE_FILE_NAME } from '../shared/attachment-limits.js'
+import type { MessageNotice } from '../shared/protocol.js'
 import { isReviewModeId } from '../shared/review-modes.js'
 import { type AdmittedAttachment, admitAttachment } from './attachments.js'
 import { DamagedFileError, parseJsonShape, readStoredFile } from './damaged-files.js'
@@ -158,6 +159,8 @@ interface SavedMessage {
 	options?: PendingMessage['options']
 	route?: MessageRoute
 	pasted?: { start: number; end: number }[]
+	/** The news the pull request watch wrote `prompt` from; only its messages have one. */
+	notice?: MessageNotice
 	/** It was submitted to run one of the person's commands. */
 	command?: true
 	/** The saved message it is sent in place of. */
@@ -204,6 +207,17 @@ function route(value: unknown): MessageRoute | undefined {
 	}
 }
 
+/** The watch's news as the engine takes it on a prompt. */
+function notice(value: unknown): MessageNotice | undefined {
+	const input = object(value)
+	const word = (text: unknown): text is string =>
+		typeof text === 'string' && text.length > 0 && text.length <= 64
+	if (!input || !word(input.kind)) return undefined
+	const news = input.news
+	if (!Array.isArray(news) || news.length > 16 || !news.every(word)) return undefined
+	return { kind: input.kind, news }
+}
+
 /**
  * One saved entry, or undefined when it does not read: one bad entry never costs the others. A file
  * of it that does not read is named as not kept, and `spoiled` is told.
@@ -243,6 +257,7 @@ function message(value: unknown, spoiled: () => void): SavedMessage | undefined 
 				return typeof item?.start === 'number' && typeof item.end === 'number'
 			})
 		: []
+	const watched = notice(input.notice)
 	return {
 		id: input.id,
 		createdAt: input.createdAt,
@@ -250,6 +265,7 @@ function message(value: unknown, spoiled: () => void): SavedMessage | undefined 
 		...(input.options === undefined ? {} : { options: options(input.options) }),
 		...(input.route === undefined ? {} : { route: route(input.route) }),
 		...(pasted.length ? { pasted } : {}),
+		...(watched ? { notice: watched } : {}),
 		...(input.command === true && input.prompt.startsWith('/') ? { command: true as const } : {}),
 		...(typeof input.replaces === 'string' && input.replaces && input.replaces.length <= 200
 			? { replaces: input.replaces }
@@ -466,6 +482,7 @@ export class WaitingMessageStore {
 				...(item.options ? { options: item.options } : {}),
 				...(item.route ? { route: item.route } : {}),
 				...(item.pasted ? { pasted: item.pasted } : {}),
+				...(item.notice ? { watched: true as const, notice: item.notice } : {}),
 				...(item.command ? { command: true as const } : {}),
 				...(item.replaces ? { replaces: item.replaces } : {}),
 				...(item.uncertain ? { uncertainLiveInput: true } : {}),
@@ -632,6 +649,7 @@ export class WaitingMessageStore {
 					...(item.options ? { options: item.options } : {}),
 					...(item.route ? { route: item.route } : {}),
 					...(item.pasted ? { pasted: item.pasted } : {}),
+					...(item.notice ? { notice: item.notice } : {}),
 					...(item.command ? { command: true as const } : {}),
 					...(item.replaces ? { replaces: item.replaces } : {}),
 					...(item.uncertainLiveInput ? { uncertain: true as const } : {}),

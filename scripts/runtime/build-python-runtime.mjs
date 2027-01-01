@@ -304,9 +304,10 @@ function pipInstall(hostPython, siteDir, platform, wheelFiles) {
 
 async function hostPythonFor(options) {
 	if (options.hostPython) return options.hostPython
-	if (process.platform !== 'linux')
-		throw new Error('Build on Linux, or pass --host-python <python 3.12> (it only runs pip for the target).')
-	const pin = PINS.platforms['linux-x64']
+	if (process.platform !== 'linux' && process.platform !== 'darwin')
+		throw new Error('Build on Linux or macOS, or pass --host-python <python 3.12> (it only runs pip for the target).')
+	// A Mac runs the pinned build of its own processor, also when the target is the other one.
+	const pin = PINS.platforms[process.platform === 'darwin' ? `darwin-${process.arch}` : 'linux-x64']
 	const archive = await download(pin.url, pin.sha256, join(options.cache, pin.file))
 	const dir = join(options.cache, `host-${pin.sha256.slice(0, 12)}`)
 	if (!existsSync(join(dir, 'python/bin/python3'))) {

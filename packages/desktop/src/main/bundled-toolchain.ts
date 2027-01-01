@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { existsSync, lstatSync, statSync } from 'node:fs'
+import { delimiter, dirname, join } from 'node:path'
 
 /**
  * The tools an installed Desktop carries so nothing has to be installed by hand: a Node (the app's
  * own, run as Node), the npm and npx that go with it, and on Windows a portable Git. They live under
  * `<resources>/toolchain` (staged by `scripts/stage-toolchain.mjs`). This module decides, once per
  * engine start, which of them the engine gets on its PATH; the machine's own tools always win for
- * git, and for Node unless the person asked for the app's.
+ * git, and for Node unless the person asked for the app's. On a Mac the PATH it plans on is the login
+ * shell's (`mac-path.ts`).
  */
 
 /** The oldest Node a machine's own is trusted with: the same line the engine itself needs. */
@@ -22,11 +23,18 @@ export interface ToolchainLayout {
 	bin: string
 	/** Folder holding `git` (or `git.exe`) on Windows. */
 	gitBin: string
+	/** On a Mac, the folder of the `git` that stands before Apple's placeholder. */
+	gitGuard: string
 }
 
 export function toolchainLayout(resourcesPath: string): ToolchainLayout {
 	const root = join(resourcesPath, TOOLCHAIN_FOLDER)
-	return { root, bin: join(root, 'bin'), gitBin: join(root, 'git', 'cmd') }
+	return {
+		root,
+		bin: join(root, 'bin'),
+		gitBin: join(root, 'git', 'cmd'),
+		gitGuard: join(root, 'git-guard'),
+	}
 }
 
 /** `v22.13.1` (what `node --version` prints) as a number pair, or undefined when it is not a version. */
@@ -66,9 +74,10 @@ export function findOnPath(
 	return undefined
 }
 
+// Homebrew's `node` is a link to the program, as most are outside Windows.
 const regularFile = (path: string): boolean => {
 	try {
-		return lstatSync(path).isFile()
+		return (process.platform === 'win32' ? lstatSync(path) : statSync(path)).isFile()
 	} catch {
 		return false
 	}
@@ -130,7 +139,10 @@ export function planToolchain(input: ToolchainInput): ToolchainPlan {
 		return plan
 	}
 	const systemNode = findOnPath(win ? ['node.exe'] : ['node'], path, isFile)
-	const usable = systemNode !== undefined && nodeIsNewEnough(versionOf(systemNode) ?? '')
+	// On a Mac the agent's commands run the Node the person's own terminal runs, whichever version.
+	const usable =
+		systemNode !== undefined &&
+		(input.platform === 'darwin' || nodeIsNewEnough(versionOf(systemNode) ?? ''))
 	if (input.alwaysBundledNode || !usable) {
 		plan.node = 'bundled'
 		plan.prepend.push(input.layout.bin)
@@ -138,7 +150,8 @@ export function planToolchain(input: ToolchainInput): ToolchainPlan {
 		// The machine's Node stays first; the shims only supply a tool it lacks (npm or npx).
 		plan.append.push(input.layout.bin)
 	}
-	if (findOnPath(win ? ['git.exe'] : ['git'], path, isFile)) plan.git = 'system'
+	const git = findOnPath(win ? ['git.exe'] : ['git'], path, isFile)
+	if (git && dirname(git) !== input.layout.gitGuard) plan.git = 'system'
 	else if (win && isFile(join(input.layout.gitBin, 'git.exe'))) {
 		plan.git = 'bundled'
 		plan.append.push(input.layout.gitBin)
