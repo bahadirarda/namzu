@@ -1,5 +1,31 @@
 # @namzu/cli
 
+## 75.7.0
+
+### Minor Changes
+
+- 07d3314: The terminal is told whether Namzu is working, waits for you (an approval, a question, a sign-in) or is done, through the program status sequence (OSC 7501), and iTerm2 also through its tab status. A terminal that reads it can say so on the tab without the window being opened. A reply that paused and will try again by itself counts as working; one that broke off or waits for you to continue it is reported as an error, not as done. Nothing is reported to a terminal that does not answer that it reads the sequence, and `NAMZU_DISABLE_TERMINAL_TITLE` turns it off with the tab title.
+
+### Patch Changes
+
+- 07d3314: Fixed: on a Mac, scheduled tasks can run while the desktop app is closed. The background service of the packaged app started the app itself instead of the scheduler, and a service that had been turned off could not be turned on again. Turning it off, on again or repairing it now waits until the running scheduler has ended, instead of reporting that it could not be removed or started. Turning it on from a disk image or a just downloaded copy, which is gone later, is now refused with what to do.
+- 07d3314: Fixed: adding a plugin from a git address on a machine where `git` answers as a program that is not there (exit code 127) now says that Git is needed, not that the fetch failed.
+- 07d3314: A message the pull request watch sends is one line in the conversation, naming the news (checks failed, merge conflict, review comments); press it to read the whole text. The model is given the same words as before. The engine keeps the mark with the saved message: `UserMessage.notice`, and `notice` on an ACP prompt. Messages saved earlier are drawn as before.
+- 07d3314: The rules on using the file and search tools now reach the model for a question as much as for a change, also in the explore and plan sub-agents. Withholding one tool drops only the comparison about that tool, not the whole rule.
+
+  Full access is now described as it works, to the model and in `/permissions`: leaving a sandbox is not asked about, and a computer or browser step that sends, deletes or pays is.
+
+- 07d3314: On Linux with Wayland, copied text now pastes into other programs whatever it looks like. `wl-copy` is told the text is plain text, so it no longer guesses a type from the content, which could leave a copied certificate or script unpasteable.
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+  - @namzu/sdk@94.1.0
+  - @namzu/computer-use@5.5.0
+
 ## 75.6.1
 
 ### Patch Changes

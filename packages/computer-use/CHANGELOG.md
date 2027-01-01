@@ -1,5 +1,12 @@
 # @namzu/computer-use
 
+## 5.5.0
+
+### Minor Changes
+
+- 07d3314: On macOS, a program that carries the screen control helper already built can name it in `NAMZU_MAC_HELPER` (exported as `MAC_HELPER_APP_ENV`). It is then used as it is: nothing is compiled or signed on the person's Mac, so no Command Line Tools are needed. Without the variable the helper is built from source as before.
+- 07d3314: On macOS, `readMacHelperPermissions` says `olderHelper: true` when a permission is missing and a screen control helper compiled on this Mac is there beside the one named in `NAMZU_MAC_HELPER`: its row in System Settings can be on and does not count for the carried one, so it has to be removed first. A carried helper that is still running from another copy of the app is no longer taken for this one, which ended in "the running macOS helper is not the prepared app".
+
 ## 5.4.1
 
 ### Patch Changes
