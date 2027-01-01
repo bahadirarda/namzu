@@ -1,5 +1,24 @@
 # @namzu/sdk
 
+## 94.1.0
+
+### Minor Changes
+
+- 07d3314: New: `readLoginPath` asks the person's login shell for its `PATH`, and `mergeLoginPath` adds its folders to another one. For a program that was started without a shell, such as an app opened from Finder. `loginPathDisabled` says whether `NAMZU_DISABLE_LOGIN_PATH` turns this off. Type: `LoginPathReadOptions`.
+- 07d3314: A message the pull request watch sends is one line in the conversation, naming the news (checks failed, merge conflict, review comments); press it to read the whole text. The model is given the same words as before. The engine keeps the mark with the saved message: `UserMessage.notice`, and `notice` on an ACP prompt. Messages saved earlier are drawn as before.
+- 07d3314: The working line says "Running Stop hooks…" when the hooks that run at the end of a reply are still running after a second, until they end.
+
+  For a host of the SDK: `AcpSessionUpdate` has a new kind, `stop_hook`, with `running` true when such a hook begins and false when it ends; nothing else of the hook is carried. An exhaustive `switch` over the kinds needs a case for it. The events of a `turn_end` hook (`plugin_hook_executing`, `plugin_hook_completed`) now reach the query's reader while the hook runs, not after it.
+
+### Patch Changes
+
+- 07d3314: Reading the login shell's `PATH` sets `DISABLE_AUTO_UPDATE=true` for that one shell, which tells a shell framework such as Oh My Zsh to skip the check for its own update. That check takes time, and when the shell does not answer within the limit, the folders of your version managers are missing for commands. Your terminal and the commands that run later do not get the variable.
+- 07d3314: `grep` no longer answers "No matches found" for a file it did not read. A file over the size limit is named as not searched, a binary file given as the path is said to be one, and neither makes the result suggest `include_ignored`. A named file is now read up to 64 MB, as a folder search already did with the bundled ripgrep, and the description states both limits. An `include` that starts with `!` now leaves those files out, as in ripgrep; before, it matched nothing. Files that `include` or `type` leave out no longer count toward the 50,000 a search reads or the number it says it searched.
+
+  Tool texts now say what the code does: `glob` and `read` say that folders and links are listed with a shell `ls`; `write` takes an absolute or a relative path; `edit` and `write` no longer say a shell read does not count; a saved Office download that `read` opens is said to be read with `read`, and a saved `.doc` or `.ppt` is still sent to the shell; the hint for a missing program names `type`, which needs no approval where `command -v` did; `bash` says that git in a `workdir` asks, names `git -C <absolute path>`, and says that bypass mode leaves the sandbox unasked. The note on a search from the top of a disk now covers recursive `grep` and `rg`, and a command moved to the background.
+
+  In the coding-agent doctrine the rule to prefer the dedicated tools and the rule on where to search moved from `CODING_AGENT_WORKING_SECTIONS.changingCode` to `.evidence`, so they apply to a question too. A host that dropped `changingCode` and added `CODING_AGENT_DEDICATED_TOOLS_RULE` back itself should stop adding it.
+
 ## 94.0.0
 
 ### Major Changes

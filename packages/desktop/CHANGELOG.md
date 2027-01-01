@@ -1,5 +1,26 @@
 # @namzu/desktop
 
+## 0.8.124
+
+### Patch Changes
+
+- 07d3314: A conversation that waits for you can be answered from the card that opens on its sidebar row, without opening it: Allow once or Deny for a step, or the question's own options. Move into the card with the pointer, or focus the row and press Tab. A plan, a schedule, a skill to save, and anything whose yes lasts longer than once are named there with a button that opens the conversation.
+- 07d3314: New: the desktop release can build Namzu for Mac, for Apple silicon and Intel, beside the Windows installer. It needs macOS 13, and macOS 14 for screen control. It installs from a disk image, offers to move to Applications when opened from there, and updates itself from inside the app. Its screen control helper comes built, so Apple's developer tools are not needed. The agent's commands run the Node, npm and git you have in your terminal; the Node and npm inside the app only fill in what is missing. A Mac package is published only when it is signed and notarised, so there is none to download yet. Nothing changes on Windows.
+- 07d3314: A message the pull request watch sends is one line in the conversation, naming the news (checks failed, merge conflict, review comments); press it to read the whole text. The model is given the same words as before. The engine keeps the mark with the saved message: `UserMessage.notice`, and `notice` on an ACP prompt. Messages saved earlier are drawn as before.
+- 07d3314: The working line says "Running Stop hooks…" when the hooks that run at the end of a reply are still running after a second, until they end.
+
+  For a host of the SDK: `AcpSessionUpdate` has a new kind, `stop_hook`, with `running` true when such a hook begins and false when it ends; nothing else of the hook is carried. An exhaustive `switch` over the kinds needs a case for it. The events of a `turn_end` hook (`plugin_hook_executing`, `plugin_hook_completed`) now reach the query's reader while the hook runs, not after it.
+
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+- Updated dependencies [07d3314]
+  - @namzu/sdk@94.1.0
+  - @namzu/computer-use@5.5.0
+
 ## 0.8.123
 
 ### Patch Changes
