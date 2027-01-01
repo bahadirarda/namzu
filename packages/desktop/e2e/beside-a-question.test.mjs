@@ -144,8 +144,8 @@ flow(
 
 const PASSPHRASE = "open sesame 7c1f";
 
-/** Every file under a folder that holds the text, but the key files themselves. */
-function holding(folder, text) {
+/** One look at every file under a folder, for those that hold the text. */
+function lookForText(folder, text) {
 	const found = [];
 	for (const entry of readdirSync(folder, { withFileTypes: true, recursive: true })) {
 		if (!entry.isFile()) continue;
@@ -154,6 +154,21 @@ function holding(folder, text) {
 		if (readFileSync(path).includes(text)) found.push(path);
 	}
 	return found;
+}
+
+/**
+ * Every file under a folder that holds the text, but the key files themselves. The app saves a file
+ * under another name first and then renames it, so one that was listed may be gone when it is read,
+ * and what it held may be in a file already passed: then the whole folder is looked through again.
+ */
+function holding(folder, text) {
+	for (;;) {
+		try {
+			return lookForText(folder, text);
+		} catch (error) {
+			if (error.code !== "ENOENT") throw error;
+		}
+	}
 }
 
 flow(
