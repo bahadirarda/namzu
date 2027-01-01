@@ -1,5 +1,23 @@
 # @namzu/desktop
 
+## 0.8.127
+
+### Patch Changes
+
+- ccace34: Pressing a project's name while it still connects shows its new conversation with the message box at once. What you type goes into the conversation the project opens, without losing a letter, and a message sent with Enter goes by itself once the project is there.
+- ccace34: On Windows, closing a terminal yourself after its program has ended now closes its console as well. A program that was left running on that console (started with `start /b`, say) ends then, as it does when you close a running terminal. Where the console host Windows ships leaves once its input closes (Windows Server 2025; not Server 2022), the `conhost.exe` that the ended terminal left behind goes with it. An ended terminal that is let go of without you closing it ends nothing: when the limit of 16 terminals forgets an old one, when a finished update closes its own tab, or when a project or worktree is removed.
+- ccace34: On Windows, a terminal whose program ends by itself no longer leaves a thread behind in the engine. Before, each one kept a thread until the engine stopped.
+- ccace34: Enter pressed in the moment a project's conversation takes over its message box sends the message. It could be lost without a word, with the text left in the box.
+- ccace34: A project or conversation that finishes opening no longer takes the keyboard from where you have gone since: a menu or dialog you opened keeps it, and so does the row you right-clicked once its menu closes, or whatever you reached with the keys.
+- ccace34: What you type right after choosing a conversation, a project or New conversation goes into its message box from the first key, also before that box is on screen. That holds for what you paste and for the keys that take a word or a line out again, and the box you are leaving stays as it is. Words typed for a conversation that is open in another pane go into its box there.
+- ccace34: On Windows and Linux, starting Namzu no longer holds the window while it asks the computer's own Node for its version. The question is asked beside the start, and the first engine has the answer when it needs it.
+- ccace34: Going to another place while a conversation or project is still opening is steadier. A tab and New conversation can be pressed meanwhile; a project that has just connected goes back to the message you had not sent there instead of an empty conversation, with its words; New returns to the conversation you chose last; and a first message that could not start leaves you on the project it was written in.
+
+  A comment you are still writing stays with the conversation it is in, and a quote can be added to the message you are already writing for the next one. Quick Entry sends what you pressed Enter on: words or files you change while a file is still read wait for your next Enter, which the box now says, and an Enter held down sends nothing by itself. What you add after the message has gone stays in the box without the words already sent.
+
+- ccace34: When a project opened right after a start turns out to have its own chat, the chat no longer takes the place of what you are doing: it stays away while you write in another pane, after you pressed New conversation, and while you dictate, have a menu open or chose another model or effort. If the chat cannot be made, the new conversation stays, without an error. Where the chat does open, no empty conversation is left behind as a tab.
+- ccace34: Quitting Namzu on Windows no longer waits for a check of the Pal computer's Linux machine on a PC that never had a Pal or set a Pal computer up. Where there may be one, an idle machine is still stopped when you quit.
+
 ## 0.8.126
 
 ### Patch Changes

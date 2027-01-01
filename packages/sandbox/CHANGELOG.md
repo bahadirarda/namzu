@@ -1,5 +1,11 @@
 # @namzu/sandbox
 
+## 69.0.1
+
+### Patch Changes
+
+- ccace34: `@namzu/sandbox/local-virtual-computer/setup` loads `@namzu/sdk` only when it writes a restart marker or an image record. Checking a PC and stopping an idle machine (`namzu computer status`, `namzu computer stop idle`) now read about a thousand files fewer.
+
 ## 69.0.0
 
 ### Patch Changes
