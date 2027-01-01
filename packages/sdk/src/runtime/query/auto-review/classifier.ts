@@ -153,6 +153,12 @@ export interface AutoReviewRequest {
 	 */
 	readonly personApproved?: boolean
 	readonly signal?: AbortSignal
+	/**
+	 * When this review was asked for, on the clock `now` reads. The classifier's limit in all
+	 * (`deadlineMs`) is counted from it, so the time a host took to get hold of the model that
+	 * checks comes out of the same limit. Absent: counted from the call.
+	 */
+	readonly askedAt?: number
 }
 
 /** How many blocks the classifier tolerates before it tells the host to step in. */
@@ -195,7 +201,8 @@ export interface AutoReviewClassifierOptions {
 	/**
 	 * How long one review may take in all: both passes, every retry and the
 	 * waits between them. An attempt runs under what is left of it when that is
-	 * less than its pass allows. Unset, only the limits of each pass apply.
+	 * less than its pass allows. Counted from the request's `askedAt` where it has one.
+	 * Unset, only the limits of each pass apply.
 	 */
 	readonly deadlineMs?: number
 	/** Sampling temperature. Default 0. */
@@ -534,7 +541,7 @@ export function createAutoReviewClassifier(
 			createUserMessage(`${body}${instruction}`),
 		]
 
-		const until = started + (options.deadlineMs ?? Number.POSITIVE_INFINITY)
+		const until = (request.askedAt ?? started) + (options.deadlineMs ?? Number.POSITIVE_INFINITY)
 		let quick: Answer
 		try {
 			quick = await ask(conversation(STAGE_ONE_INSTRUCTION), 1, request.signal, until)

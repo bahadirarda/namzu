@@ -7,7 +7,7 @@ import {
 	createReviewHandler,
 	createUserMessage,
 } from '@namzu/sdk'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
 	type ClassifierTarget,
@@ -138,6 +138,97 @@ describe('failing closed', () => {
 
 			expect(decision).toMatchObject({ verdict: 'block', cause: 'unavailable' })
 			expect((decision as { reason: string }).reason).toContain('timed out after 90 s')
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	const silentModel = {
+		id: 'silent',
+		name: 'Silent',
+		chatStream: () => ({
+			[Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}) }),
+		}),
+	} as unknown as LLMProvider
+
+	/** The decision made after exactly `ms` of fake time, and not one millisecond sooner. */
+	async function decidedAt(ms: number, review: () => Promise<unknown>): Promise<unknown> {
+		let decision: unknown
+		const pending = review().then((made) => {
+			decision = made
+		})
+		await vi.advanceTimersByTimeAsync(ms - 1)
+		expect(decision).toBeUndefined()
+		await vi.advanceTimersByTimeAsync(1)
+		await pending
+		return decision
+	}
+
+	it.each([
+		['its model', {}],
+		['the side model’s route', { settings: { model: SMALL_MODEL_KEYWORD } }],
+	])(
+		'counts getting hold of %s in the same 90 s, and ends with the same decision',
+		async (what, overrides) => {
+			vi.useFakeTimers()
+			try {
+				const never = () => new Promise<never>(() => {})
+				const { classifier } = build({
+					...overrides,
+					...(what === 'its model' ? { providerFor: never } : { smallRoute: never }),
+				})
+
+				const decision = await decidedAt(90_000, () => inTurn(() => classifier.review(request)))
+
+				expect(decision).toMatchObject({
+					verdict: 'block',
+					cause: 'unavailable',
+					reason:
+						'the safety check could not be completed (timed out after 90 s), so the action was not run',
+				})
+			} finally {
+				vi.useRealTimers()
+			}
+		},
+	)
+
+	it('gives a model that took long to reach only what is left of the 90 s', async () => {
+		vi.useFakeTimers()
+		try {
+			const { classifier } = build({
+				providerFor: () => new Promise((resolve) => setTimeout(() => resolve(silentModel), 50_000)),
+			})
+
+			const decision = await decidedAt(90_000, () => inTurn(() => classifier.review(request)))
+
+			expect(decision).toMatchObject({ verdict: 'block', cause: 'unavailable' })
+			expect((decision as { reason: string }).reason).toContain('timed out after 90 s')
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('drops a model that arrives after its check ran out', async () => {
+		vi.useFakeTimers()
+		try {
+			const held: ((provider: LLMProvider) => void)[] = []
+			const late = new MockLLMProvider({ turns: [ALLOW] })
+			const ready = new MockLLMProvider({ turns: [ALLOW, ALLOW] })
+			const providerFor = vi
+				.fn<() => Promise<LLMProvider>>()
+				.mockImplementationOnce(() => new Promise((resolve) => held.push(resolve)))
+				.mockImplementation(async () => ready)
+			const { classifier } = build({ providerFor })
+
+			await decidedAt(90_000, () => inTurn(() => classifier.review(request)))
+			const later = await inTurn(() => classifier.review(request))
+			for (const answer of held) answer(late)
+			await vi.advanceTimersByTimeAsync(0)
+			await inTurn(() => classifier.review(request))
+
+			expect(later).toMatchObject({ verdict: 'allow' })
+			expect(ready.requests).toHaveLength(2)
+			expect(late.requests).toHaveLength(0)
 		} finally {
 			vi.useRealTimers()
 		}
@@ -570,5 +661,152 @@ describe('one approved retry of a refused call', () => {
 		expect(classifier.approvalNotes()).toHaveLength(1)
 		classifier.dropApprovals()
 		expect(classifier.approvalNotes()).toEqual([])
+	})
+})
+
+describe('what the log keeps of how long a check took', () => {
+	const lines: { message: string; data?: Record<string, unknown> }[] = []
+	const log: Logger = {
+		debug: () => {},
+		info: (message, data) => lines.push({ message, data }),
+		warn: () => {},
+		error: () => {},
+		child: () => ({ ...log, info: () => {} }),
+	}
+	const ended = () =>
+		lines.filter((line) => line.message === 'auto review check ended').map((line) => line.data)
+
+	/** Runs one check with the clock in hand: `ms` pass before it is awaited. */
+	async function passing<T>(ms: number, run: () => Promise<T>): Promise<T> {
+		const result = run()
+		await vi.advanceTimersByTimeAsync(ms)
+		return result
+	}
+	const later = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+	/** A model that says `allow` after `ms`. */
+	const answersAfter = (ms: number) =>
+		({
+			id: 'anthropic',
+			name: 'slow',
+			async *chatStream() {
+				await later(ms)
+				yield { id: 'msg_1', delta: { content: ALLOW.text } }
+				yield { id: 'msg_1', delta: {}, finishReason: 'stop', usage: ALLOW.usage }
+			},
+		}) as unknown as LLMProvider
+
+	beforeEach(() => {
+		lines.length = 0
+		vi.useFakeTimers()
+	})
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	it('has a slow answer that did not fail, the time to reach the model included', async () => {
+		const { classifier } = build({
+			log,
+			providerFor: async () => {
+				await later(5_000)
+				return answersAfter(38_000)
+			},
+		})
+
+		const decision = await passing(43_000, () => inTurn(() => classifier.review(request)))
+
+		expect(decision).toMatchObject({ verdict: 'allow' })
+		expect(ended()).toEqual([
+			{
+				'namzu.auto_review.duration_ms': 43_000,
+				'namzu.auto_review.verdict': 'allow',
+				'namzu.auto_review.model': 'main-model',
+				'namzu.auto_review.ready_ms': 5_000,
+			},
+		])
+	})
+
+	it('has a check the person stopped, and one that could not reach its model', async () => {
+		const stop = new AbortController()
+		const stopped = build({ log, providerFor: async () => answersAfter(60_000) })
+		const waiting = inTurn(() => stopped.classifier.review({ ...request, signal: stop.signal }))
+		await vi.advanceTimersByTimeAsync(12_000)
+		stop.abort()
+		await waiting
+
+		const unreachable = build({
+			log,
+			settings: { model: 'openai/judge' },
+			providerFor: async () => {
+				await later(700)
+				throw new Error('no credential')
+			},
+		})
+		await passing(700, () => inTurn(() => unreachable.classifier.review(request)))
+
+		expect(ended()).toEqual([
+			{
+				'namzu.auto_review.duration_ms': 12_000,
+				'namzu.auto_review.verdict': 'block',
+				'namzu.auto_review.cause': 'aborted',
+				'namzu.auto_review.model': 'main-model',
+				'namzu.auto_review.ready_ms': 0,
+			},
+			{
+				'namzu.auto_review.duration_ms': 700,
+				'namzu.auto_review.verdict': 'block',
+				'namzu.auto_review.cause': 'unavailable',
+				'namzu.auto_review.model': 'judge',
+			},
+		])
+	})
+
+	it('has a check stopped while the model is still being got hold of, at the stop', async () => {
+		const held: ((provider: LLMProvider) => void)[] = []
+		const late = new MockLLMProvider({ turns: [ALLOW] })
+		const ready = new MockLLMProvider({ turns: [ALLOW, ALLOW] })
+		const providerFor = vi
+			.fn<() => Promise<LLMProvider>>()
+			.mockImplementationOnce(() => new Promise((resolve) => held.push(resolve)))
+			.mockImplementation(async () => ready)
+		const { classifier } = build({ log, providerFor })
+		const stop = new AbortController()
+		const waiting = inTurn(() => classifier.review({ ...request, signal: stop.signal }))
+
+		await vi.advanceTimersByTimeAsync(38_000)
+		stop.abort()
+		await vi.advanceTimersByTimeAsync(0)
+
+		expect(ended()).toEqual([
+			{
+				'namzu.auto_review.duration_ms': 38_000,
+				'namzu.auto_review.verdict': 'block',
+				'namzu.auto_review.cause': 'aborted',
+				'namzu.auto_review.model': 'main-model',
+			},
+		])
+		expect(await waiting).toMatchObject({ verdict: 'block', cause: 'aborted' })
+
+		// What arrives afterwards does not take the place of the model a later check got.
+		await passing(0, () => inTurn(() => classifier.review(request)))
+		for (const answer of held) answer(late)
+		await vi.advanceTimersByTimeAsync(0)
+		await passing(0, () => inTurn(() => classifier.review(request)))
+		expect(ready.requests).toHaveLength(2)
+		expect(late.requests).toHaveLength(0)
+	})
+
+	it('names no model when none was settled on', async () => {
+		const { classifier, providerFor } = build({ log, settings: { model: SMALL_MODEL_KEYWORD } })
+
+		await inTurn(() => classifier.review(request))
+
+		expect(providerFor).not.toHaveBeenCalled()
+		expect(ended()).toEqual([
+			{
+				'namzu.auto_review.duration_ms': 0,
+				'namzu.auto_review.verdict': 'block',
+				'namzu.auto_review.cause': 'unavailable',
+			},
+		])
 	})
 })

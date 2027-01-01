@@ -838,6 +838,25 @@ describe('a limit on the whole review', () => {
 		expect(requests).toHaveLength(2)
 	})
 
+	it('counts from when the review was asked for, where the request says so', async () => {
+		vi.useFakeTimers()
+		const deaf: Step = () => new Promise<string>(() => {})
+		const { classifier } = make([deaf], { deadlineMs: 90_000 })
+		let decision: unknown
+		// The host took 50 s to get hold of the model before it could ask.
+		const askedAt = Date.now() - 50_000
+		const pending = review(classifier, call(), { askedAt }).then((made) => {
+			decision = made
+		})
+
+		await vi.advanceTimersByTimeAsync(39_999)
+		expect(decision).toBeUndefined()
+		await vi.advanceTimersByTimeAsync(1)
+		await pending
+
+		expect((decision as { reason: string }).reason).toContain('timed out after 90 s')
+	})
+
 	it('does not wait out a retry delay that would end past the limit', async () => {
 		vi.useFakeTimers()
 		const failing: Step = new ProviderError({

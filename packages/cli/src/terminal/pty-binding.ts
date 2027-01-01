@@ -29,6 +29,8 @@ export interface HostPtyModule {
 			cwd: string
 			env: Record<string, string>
 			encoding?: string | null
+			/** Windows: the console host the binding carries, not the system's. */
+			useConptyDll?: boolean
 		},
 	): HostPty
 }

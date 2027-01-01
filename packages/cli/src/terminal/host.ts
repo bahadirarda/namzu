@@ -4,6 +4,7 @@ import {
 	TERMINAL_LIMITS,
 	TERMINAL_METHODS,
 	TERMINAL_NOTIFICATIONS,
+	TERMINAL_ORDERED_OUTPUT_METHOD,
 	TERMINAL_SCREEN_METHOD,
 	type TerminalStatus,
 	readAck,
@@ -63,6 +64,10 @@ export function createTerminalHost(options: TerminalHostOptions): TerminalHost {
 		...(options.env ? { env: options.env } : {}),
 		...(options.defer ? { defer: options.defer } : {}),
 		...(options.killGraceMs === undefined ? {} : { killGraceMs: options.killGraceMs }),
+		onSystemHost: (reason) =>
+			cliLogger().warn('terminal started with the system console host', {
+				'namzu.terminal.error': reason,
+			}),
 	})
 	const extensions = {
 		[TERMINAL_METHODS.status]: async (): Promise<TerminalStatus> => {
@@ -83,6 +88,8 @@ export function createTerminalHost(options: TerminalHostOptions): TerminalHost {
 		[TERMINAL_METHODS.create]: async (params: Record<string, unknown>) => ({
 			terminal: await manager.create(readCreate(params)),
 		}),
+		// Listed so the application can tell that `create` takes `orderedOutput` here.
+		[TERMINAL_ORDERED_OUTPUT_METHOD]: () => ({}),
 		[TERMINAL_METHODS.list]: (params: Record<string, unknown>) => {
 			if (Object.keys(params).length > 0) throw new Error('Invalid terminal list request.')
 			return { terminals: manager.list() }

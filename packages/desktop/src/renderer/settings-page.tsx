@@ -1545,8 +1545,14 @@ export function NotificationsSection({
 }) {
 	const saved = settings.settings
 	const ready = saved !== undefined
-	// The system shows none of them: the choices about banners wait for that to change.
+	// The system shows none of them. On Windows the choices about banners wait for that to change;
+	// on a Mac they stay usable, and the row alone says why nothing arrives.
 	const blocked = os?.notificationsBlocked === true
+	const mac = os?.platform === 'darwin'
+	const held = blocked && !mac
+	// A page that has said they are off keeps the row, and says they are on once they are allowed.
+	const [wasBlocked, setWasBlocked] = useState(blocked)
+	if (blocked && !wasBlocked) setWasBlocked(true)
 	const levelRow = (
 		id: string,
 		value: string,
@@ -1558,7 +1564,7 @@ export function NotificationsSection({
 			<SelectControl
 				label={labelOf(id)}
 				value={value}
-				disabled={!ready || blocked}
+				disabled={!ready || held}
 				onChange={onChange}
 			>
 				{choicesOf(id).map((option) => (
@@ -1582,11 +1588,17 @@ export function NotificationsSection({
 	)
 	return (
 		<>
-			{blocked && (
+			{(blocked || wasBlocked) && (
 				<Row
 					id="notifications-blocked"
-					label="Notifications are off"
-					description="Turn them on for Namzu in Windows Settings to use the choices below."
+					label={blocked ? 'Notifications are off' : 'Notifications are on'}
+					description={
+						!blocked
+							? undefined
+							: mac
+								? 'Turn them on for Namzu in System Settings to receive them.'
+								: 'Turn them on for Namzu in Windows Settings to use the choices below.'
+					}
 				>
 					<Button
 						type="button"
@@ -1594,7 +1606,7 @@ export function NotificationsSection({
 						size="sm"
 						onClick={() => void window.namzu?.openNotificationSettings?.()}
 					>
-						Open Windows Settings
+						{mac ? 'Open System Settings' : 'Open Windows Settings'}
 					</Button>
 				</Row>
 			)}
@@ -1632,7 +1644,7 @@ export function NotificationsSection({
 			<CatalogueRow id="notify-long-reply" child>
 				<SecondsInput
 					value={saved?.notifyLongReplySeconds ?? FINISHED_NOTICE_AFTER_SECONDS}
-					disabled={!ready || blocked || saved?.notifyTaskComplete === 'off'}
+					disabled={!ready || held || saved?.notifyTaskComplete === 'off'}
 					onCommit={(value) => void settings.change({ notifyLongReplySeconds: value })}
 				/>
 			</CatalogueRow>
@@ -1641,7 +1653,7 @@ export function NotificationsSection({
 				saved?.notifyError ?? 'banner',
 				(value) => void settings.change({ notifyError: value as BannerLevel }),
 			)}
-			<NotificationSoundRow settings={settings} blocked={blocked} />
+			<NotificationSoundRow settings={settings} blocked={held} />
 		</>
 	)
 }

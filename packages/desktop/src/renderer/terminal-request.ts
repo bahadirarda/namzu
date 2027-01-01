@@ -64,7 +64,7 @@ export function signInTerminalRequest(
 export function shellTerminalRequest(
 	projectId: string,
 	groupId: string,
-	options: { background?: boolean } = {},
+	options: { background?: boolean; run?: { line: string; mark: string } } = {},
 ): TerminalOpenRequest {
 	return {
 		kind: 'shell',
@@ -72,5 +72,6 @@ export function shellTerminalRequest(
 		groupId,
 		...INITIAL_TERMINAL_SIZE,
 		...(options.background ? { background: true } : {}),
+		...(options.run ? { run: options.run } : {}),
 	}
 }

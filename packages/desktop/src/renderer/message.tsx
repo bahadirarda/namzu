@@ -1,5 +1,5 @@
 import type { Citation } from '@namzu/sdk'
-import { Play, WrapText } from 'lucide-react'
+import { WrapText } from 'lucide-react'
 import {
 	type CSSProperties,
 	type ComponentProps,
@@ -28,6 +28,7 @@ import { CITATION_MARK_ELEMENT, marksByBlock, remarkCitationMarks } from './cita
 import { type CitationMark, citationMarks, replySources } from './citation-model.js'
 import { CitationMarks, ReplySourcesContext } from './citation-pill.js'
 import { blockIsSettled, hasFence } from './code-highlight.js'
+import { CommandOutput, RunButton, RunCommandContext } from './command-box.js'
 import { CopyButton } from './copy-button.js'
 import type { MarkupElement } from './copy-rich.js'
 import { Diagram } from './diagram.js'
@@ -205,14 +206,13 @@ function FootnoteLink({
 	)
 }
 
-/**
- * Runs one line of shell in a terminal of the app. Given only where the conversation can open one.
- */
-export const RunCommandContext = createContext<((command: string) => void) | null>(null)
 /** Whether the whole reply is written. */
 const ReplySettledContext = createContext(false)
 /** Whether this text is what the model said, not a plan, a tool's words or a document. */
 const ModelReplyContext = createContext(false)
+/** The reply's place in its conversation, and where this block of it starts in the reply's text. */
+const ReplyKeyContext = createContext('')
+const BlockStartContext = createContext(0)
 
 const CodeBlockContext = createContext(false)
 /** Whether the code blocks of this part of a reply are settled, so they may be coloured. */
@@ -250,36 +250,19 @@ function MarkdownPre({
 	const runner = useContext(RunCommandContext)
 	const run = useContext(ModelReplyContext) ? runner : null
 	const written = useContext(ReplySettledContext)
+	const replyKey = useContext(ReplyKeyContext)
+	const blockStart = useContext(BlockStartContext)
 	// A reply stopped inside a block holds only part of its line.
 	const command =
 		run && written && code && !codeFenceOpen(node)
-			? runnableCommand(code.language, code.text)
+			? runnableCommand(code.language, code.text, run.shell)
 			: undefined
+	const offset = (node as { position?: { start?: { offset?: number } } } | undefined)?.position
+		?.start?.offset
+	const runKey = `${run?.conversation}\n${replyKey}:${blockStart + (offset ?? 0)}`
 	const actions = code && !writingBlock && (
 		<span className="chat-markdown-codeblock-actions">
-			{run && command !== undefined && (
-				<Tooltip>
-					<TooltipTrigger
-						render={
-							<Button
-								size="icon-xs"
-								variant="ghost-muted"
-								className="size-6"
-								aria-label="Run in a new terminal"
-								onClick={() => run(command)}
-								// A held key presses once: each repeat would open another shell.
-								onKeyDown={(event) => {
-									if (event.repeat && (event.key === 'Enter' || event.key === ' '))
-										event.preventDefault()
-								}}
-							/>
-						}
-					>
-						<Play aria-hidden="true" />
-					</TooltipTrigger>
-					<TooltipPopup>Run in a new terminal</TooltipPopup>
-				</Tooltip>
-			)}
+			{run && command && <RunButton runner={run} runKey={runKey} command={command} />}
 			<Tooltip>
 				<TooltipTrigger
 					render={
@@ -356,7 +339,13 @@ function MarkdownPre({
 				sourceBelow={diagrams === 'with-source'}
 			/>
 		)
-	return block
+	// Held in its own place whether or not anything was run, so the box is not made again.
+	return (
+		<>
+			{block}
+			{run && command && <CommandOutput runner={run} runKey={runKey} />}
+		</>
+	)
 }
 
 function MarkdownCode({
@@ -990,27 +979,31 @@ export const MarkdownBody = memo(function MarkdownBody({
 						// biome-ignore lint/suspicious/noArrayIndexKey: A block's identity is its position; only the tail grows.
 						key={index}
 					>
-						<MarkdownBlock
-							text={block}
-							fade={runs && blockFade(runs, start, block.length)}
-							document={document}
-							literalHtml={literalHtml}
-							marks={ownMarks[index]}
-							// Only the tail of a streaming reply can still change; a finished reply, a document and every
-							// block before the tail are settled, so their code is coloured once.
-							// A block without a fence has nothing to colour, so its prop never changes and its parsed
-							// tree is kept when it stops being the tail.
-							settled={hasFence(block) && blockIsSettled(index, blocks.length, settled, !!document)}
-							// Only the last block can still grow, and only what a block draws depends on it.
-							live={
-								live &&
-								index === blocks.length - 1 &&
-								(mayHoldMath(block) ||
-									hasFence(block) ||
-									block.includes('|') ||
-									/^(?: {4}|\t)/m.test(block))
-							}
-						/>
+						<BlockStartContext.Provider value={start}>
+							<MarkdownBlock
+								text={block}
+								fade={runs && blockFade(runs, start, block.length)}
+								document={document}
+								literalHtml={literalHtml}
+								marks={ownMarks[index]}
+								// Only the tail of a streaming reply can still change; a finished reply, a document and every
+								// block before the tail are settled, so their code is coloured once.
+								// A block without a fence has nothing to colour, so its prop never changes and its parsed
+								// tree is kept when it stops being the tail.
+								settled={
+									hasFence(block) && blockIsSettled(index, blocks.length, settled, !!document)
+								}
+								// Only the last block can still grow, and only what a block draws depends on it.
+								live={
+									live &&
+									index === blocks.length - 1 &&
+									(mayHoldMath(block) ||
+										hasFence(block) ||
+										block.includes('|') ||
+										/^(?: {4}|\t)/m.test(block))
+								}
+							/>
+						</BlockStartContext.Provider>
 					</Fragment>
 				))}
 			</ReplySettledContext.Provider>
@@ -1029,14 +1022,17 @@ export function MessageContent({
 	finished,
 	literalHtml,
 	diagrams,
-	commands = false,
+	commands,
 	citations,
 	...props
 }: HTMLAttributes<HTMLDivElement> & {
 	/** The sources a settled reply cites. */
 	citations?: readonly Citation[]
-	/** These are the model's own words, so a command among them may be run from its box. */
-	commands?: boolean
+	/**
+	 * These are the model's own words, so a command among them may be run from its box. Says which
+	 * reply of the conversation they are, so that what was run stays under its box.
+	 */
+	commands?: string
 	/** Nothing more of this text is coming. */
 	finished?: boolean
 	/** Draw the `mermaid` blocks of markdown text. */
@@ -1062,17 +1058,19 @@ export function MessageContent({
 			{...props}
 		>
 			{markdown && text !== undefined ? (
-				<ModelReplyContext.Provider value={commands}>
-					<MarkdownContent
-						text={text}
-						settled={settled}
-						writing={writing}
-						done={done}
-						finished={finished}
-						literalHtml={literalHtml}
-						diagrams={diagrams}
-						citations={citations}
-					/>
+				<ModelReplyContext.Provider value={commands !== undefined}>
+					<ReplyKeyContext.Provider value={commands ?? ''}>
+						<MarkdownContent
+							text={text}
+							settled={settled}
+							writing={writing}
+							done={done}
+							finished={finished}
+							literalHtml={literalHtml}
+							diagrams={diagrams}
+							citations={citations}
+						/>
+					</ReplyKeyContext.Provider>
 				</ModelReplyContext.Provider>
 			) : text !== undefined ? (
 				<div className="message-text whitespace-pre-wrap type-reading [overflow-wrap:anywhere]">

@@ -116,6 +116,8 @@ class FakeClient extends EventEmitter {
 class FakeConnection extends EventEmitter implements HubConnection {
 	terminals = true
 	supportsTerminals = () => this.terminals
+	orderedOutput = true
+	supportsOrderedTerminalOutput = () => this.orderedOutput
 	request = async () => ({})
 }
 
@@ -214,6 +216,44 @@ describe('opening a terminal', () => {
 		const { terminal } = await t.hub.open(shell)
 		expect(t.client.created[0]).toMatchObject({ cwd: '/home/me', title: 'zsh' })
 		expect(terminal.title).toBe('zsh')
+	})
+
+	it('starts the shell on a reply’s line, which counts as in use from the start', async () => {
+		const t = setup()
+		expect(await t.hub.availability('p1')).toEqual({ available: true, commands: 'posix' })
+		await t.hub.open({ ...shell, run: { line: 'pnpm test', mark: 'aaaa' } })
+		const [created] = t.client.created
+		expect(created?.command).toBe('/bin/zsh')
+		expect(created?.args?.slice(0, 2)).toEqual(['-i', '-c'])
+		expect(created?.args?.slice(-2)).toEqual(['/bin/zsh', 'pnpm test'])
+		// Its output is read back by marks, so this terminal alone asks for the order to be kept.
+		expect(created?.orderedOutput).toBe(true)
+		expect(t.hub.inUse()).toBe(true)
+	})
+
+	it('asks for the order only of a host that says it takes the request', async () => {
+		const connection = new FakeConnection()
+		connection.orderedOutput = false
+		const t = setup({
+			projectHost: () => ({
+				project: { id: 'p1', name: 'api', path: '/work/api' },
+				connection,
+			}),
+		})
+		await t.hub.open({ ...shell, run: { line: 'pnpm test', mark: 'aaaa' } })
+		expect(t.client.created[0]).not.toHaveProperty('orderedOutput')
+	})
+
+	it('offers no such run in Command Prompt, and refuses one asked for', async () => {
+		const t = setup({
+			settings: () => ({ terminalShell: 'cmd', restoreTerminals: true }),
+			shellEnvironment: () => ({ platform: 'win32', env: {}, find: (name) => name }),
+		})
+		expect(await t.hub.availability('p1')).toEqual({ available: true })
+		await expect(t.hub.open({ ...shell, run: { line: 'dir', mark: 'aaaa' } })).rejects.toThrow(
+			/cannot run a command/,
+		)
+		expect(t.client.created).toEqual([])
 	})
 
 	it('starts the login shell in the project folder and lists the tab', async () => {
@@ -351,7 +391,7 @@ describe('opening a terminal', () => {
 
 	it('reports whether terminals are available for a project', async () => {
 		const t = setup()
-		expect(await t.hub.availability('p1')).toEqual({ available: true })
+		expect(await t.hub.availability('p1')).toEqual({ available: true, commands: 'posix' })
 		t.client.available = false
 		expect(await t.hub.availability('p1')).toEqual({
 			available: false,

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { type TerminalEvent, TerminalManager } from '../manager.js'
 import { type CreateRequest, TERMINAL_LIMITS } from '../protocol.js'
+import type { HostPtyModule } from '../pty.js'
 import { fakeBinding, manualDefer } from './support/fake-pty.js'
 
 const request = (over: Partial<CreateRequest> = {}): CreateRequest => ({
@@ -29,14 +30,25 @@ function setup(
 		signalled?: number[]
 		cwd?: string
 		home?: string
+		/** What the binding throws instead of starting; undefined starts. */
+		refuse?: (spawnOptions: Parameters<HostPtyModule['spawn']>[2]) => string | undefined
 	} = {},
 ) {
 	const { binding, spawned } = fakeBinding()
+	const refusing: HostPtyModule = {
+		spawn: (file, args, spawnOptions) => {
+			const failure = options.refuse?.(spawnOptions)
+			if (failure) throw new Error(failure)
+			return binding.spawn(file, args, spawnOptions)
+		},
+	}
+	const systemHost: string[] = []
 	const events: TerminalEvent[] = []
 	const flush = manualDefer()
 	const timers: { run: () => void; ms: number; cleared: boolean }[] = []
 	const manager = new TerminalManager({
-		loadPty: async () => binding,
+		loadPty: async () => refusing,
+		onSystemHost: (reason) => systemHost.push(reason),
 		emit: (event) => events.push(event),
 		cwd: options.cwd ?? process.cwd(),
 		...(options.home ? { home: options.home } : {}),
@@ -62,7 +74,11 @@ function setup(
 		...(options.ringCapacity ? { ringCapacity: options.ringCapacity } : {}),
 	})
 	const data = () => events.flatMap((event) => (event.type === 'data' ? [event.params] : []))
-	return { manager, spawned, events, flush, timers, data }
+	const printed = () =>
+		data()
+			.map((chunk) => chunk.data)
+			.join('')
+	return { manager, spawned, events, flush, timers, data, printed, systemHost }
 }
 
 const attach = (
@@ -94,6 +110,104 @@ describe('creating', () => {
 			writerHeld: false,
 			createdAt: 1_700_000_000_000,
 		})
+	})
+
+	it('asks, on Windows and for output that is read back, for the host that keeps its order', async () => {
+		for (const [platform, orderedOutput, asked] of [
+			['win32', true, true],
+			['win32', undefined, undefined],
+			['linux', true, undefined],
+			['darwin', true, undefined],
+		] as const) {
+			const { manager, spawned } = setup({ platform })
+			await manager.create(request(orderedOutput ? { orderedOutput } : {}))
+			expect(spawned[0]?.options.useConptyDll, `${platform} ${orderedOutput}`).toBe(asked)
+		}
+	})
+
+	it('answers the console host’s question itself and keeps it out of the output', async () => {
+		const { manager, spawned, flush, printed } = setup({ platform: 'win32' })
+		const { id } = await manager.create(request({ orderedOutput: true }))
+		attach(manager, id, 'view')
+		const [pty] = spawned
+		pty?.print('\u001b[1t')
+		pty?.print('\u001b[c\u001b[?1004h')
+		// A program's own question, later, is the window's to answer.
+		pty?.print('\u001b[c')
+		flush.run()
+		expect(pty?.writes).toEqual(['\u001b[?1;2c'])
+		expect(printed()).toBe('\u001b[1t\u001b[?1004h\u001b[c')
+	})
+
+	it('tells the carried host where the cursor is, with no view left to say it', async () => {
+		const { manager, spawned, flush, printed } = setup({ platform: 'win32' })
+		const { id } = await manager.create(request({ orderedOutput: true }))
+		attach(manager, id, 'view', { writer: true })
+		manager.resize({ terminalId: id, viewerId: 'view', cols: 40, rows: 10 })
+		manager.detach({ terminalId: id, viewerId: 'view' })
+		attach(manager, id, 'later')
+		const [pty] = spawned
+		pty?.print('ab\r\ncd\u001b[6nef\r\n\u001b[6n')
+		await manager.screenSettled(id)
+		flush.run()
+		expect(pty?.writes).toEqual(['\u001b[2;3R', '\u001b[3;1R'])
+		expect(printed()).toBe('ab\r\ncdef\r\n')
+		expect(manager.screenLines(id).slice(0, 2)).toEqual(['ab', 'cdef'])
+	})
+
+	it('leaves the questions of an ordinary terminal to its view', async () => {
+		for (const platform of ['win32', 'linux'] as const) {
+			const { manager, spawned, flush, printed } = setup({ platform })
+			const { id } = await manager.create(request())
+			attach(manager, id, 'view')
+			const [pty] = spawned
+			pty?.print('\u001b[c\u001b[6n')
+			await manager.screenSettled(id)
+			flush.run()
+			expect(pty?.writes, platform).toEqual([])
+			expect(printed(), platform).toBe('\u001b[c\u001b[6n')
+		}
+	})
+
+	it('passes everything on from a carried host that never asks its question', async () => {
+		const { manager, spawned, flush, printed } = setup({ platform: 'win32' })
+		const { id } = await manager.create(request({ orderedOutput: true }))
+		attach(manager, id, 'view')
+		const [pty] = spawned
+		const line = `PS> echo one\r\none\r\n${'x'.repeat(80)}\r\n`
+		pty?.print(line)
+		flush.run()
+		expect(pty?.writes).toEqual([])
+		expect(printed()).toBe(line)
+	})
+
+	it('starts the terminal on the system’s host when the carried one does not start', async () => {
+		const { manager, spawned, systemHost, flush, printed } = setup({
+			platform: 'win32',
+			refuse: (spawnOptions) => (spawnOptions.useConptyDll ? 'Cannot launch conpty' : undefined),
+		})
+		const info = await manager.create(request({ orderedOutput: true, args: ['-NoExit'] }))
+		expect(info.status).toBe('running')
+		expect(spawned).toHaveLength(1)
+		expect(spawned[0]?.args).toEqual(['-NoExit'])
+		expect(spawned[0]?.options.useConptyDll).toBeUndefined()
+		expect(systemHost).toEqual(['Cannot launch conpty'])
+		// The system's host is the view's terminal like any other: nothing is answered for it.
+		attach(manager, info.id, 'view')
+		spawned[0]?.print('\u001b[6n')
+		await manager.screenSettled(info.id)
+		flush.run()
+		expect(spawned[0]?.writes).toEqual([])
+		expect(printed()).toBe('\u001b[6n')
+	})
+
+	it('says a terminal could not start when neither host starts it', async () => {
+		const { manager, systemHost } = setup({ platform: 'win32', refuse: () => 'File not found: ' })
+		await expect(manager.create(request({ orderedOutput: true }))).rejects.toThrow(
+			'Could not start fake-shell: File not found: ',
+		)
+		expect(systemHost).toEqual([])
+		expect(manager.list()).toEqual([])
 	})
 
 	it('lets the caller set and remove variables, and pass the host variable on purpose', async () => {

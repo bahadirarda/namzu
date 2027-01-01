@@ -16,7 +16,8 @@
 // staged: it is a release asset of its own that the app downloads the first time a Pal's computer is
 // needed).
 // A Mac target (on a Mac, for swiftc) has no Windows program and no Pal computer manifest; it has
-// extra/mac-helper, the screen control helper built (stage-mac-helper.mjs).
+// extra/mac-helper, the screen control helper built (stage-mac-helper.mjs), and extra/mac-native, the
+// library the app loads to read its notification setting (stage-mac-notification-state.mjs).
 // Nothing is written inside the repository. Run `pnpm -r build` first.
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -41,6 +42,7 @@ import { kernelJsonText, readKernelFacts } from './kernel/facts.mjs'
 import { isDeadWeight, prune, pruneDeadWeight, stageCliFolder } from './kernel/stage-cli.mjs'
 import { parseTarget, pruneForeignPrebuilds } from './lean-cli.mjs'
 import { stageMacHelper } from './stage-mac-helper.mjs'
+import { stageMacNotificationState } from './stage-mac-notification-state.mjs'
 import { stageRuntime } from './stage-runtime.mjs'
 
 export { isDeadWeight, pruneDeadWeight, stageRuntime }
@@ -398,6 +400,7 @@ async function main() {
 	// the helper, built, on a Mac.
 	const cuaDriverBytes = windows ? await stageCuaDriver(out, target) : 0
 	const macHelper = target.platform === 'darwin' ? await stageMacHelper(out, target) : undefined
+	if (target.platform === 'darwin') stageMacNotificationState(out, target)
 
 	const imageMb = palComputer
 		? `; pal computer image ${(palComputer.compressedBytes / 1e6).toFixed(1)} MB (downloaded on first use, not in the installer)`

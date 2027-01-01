@@ -2229,7 +2229,7 @@ export interface DesktopApi {
 	openMicrophoneSettings?(): Promise<void>
 	/** Keeps a decoded sound file as the custom notification sound; answers its id. */
 	saveNotificationSound?(wav: Uint8Array): Promise<string>
-	/** Opens the system's page for notifications (Windows). */
+	/** Opens the system's page for notifications (Windows, macOS). */
 	openNotificationSettings?(): Promise<void>
 	/** What the built-in browser holds that can be cleared now. */
 	browserData?(): Promise<import('./browser-data.js').BrowserDataSummary>

@@ -29,6 +29,12 @@ export const TERMINAL_METHODS = {
  */
 export const TERMINAL_SCREEN_METHOD = 'namzu/terminal/screen'
 
+/**
+ * Listed by a host that takes `orderedOutput` on `create`. One that does not refuses a field it does
+ * not know, so the field is sent only where this is listed.
+ */
+export const TERMINAL_ORDERED_OUTPUT_METHOD = 'namzu/terminal/ordered-output'
+
 export const TERMINAL_NOTIFICATIONS = {
 	data: 'namzu/terminal/data',
 	exit: 'namzu/terminal/exit',
@@ -113,6 +119,8 @@ export interface TerminalCreateSpec {
 	cols: number
 	rows: number
 	title?: string
+	/** The output is read back by marks in it, so it has to arrive in the order it was written. */
+	orderedOutput?: boolean
 }
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/

@@ -3,15 +3,18 @@ import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
-import { type ITheme, Terminal } from '@xterm/xterm'
+import { type IMarker, type ITheme, Terminal } from '@xterm/xterm'
+import { COMMAND_MARK_CODE, commandMark, commandMarkData } from '../shared/command-marks.js'
 import { type CommandShortcuts, commandPressed } from '../shared/commands.js'
 import '@xterm/xterm/css/xterm.css'
+import { TERMINAL_LIMITS } from '../shared/terminal-protocol.js'
 import type { TerminalTabView } from '../shared/terminal-tabs.js'
 import type {
 	TerminalAttachOptions,
 	TerminalAttachView,
 	TerminalEvent,
 } from '../shared/terminal-view.js'
+import type { CommandProgress } from './command-runs.js'
 import { OpenGate } from './open-gate.js'
 import { plainErrorText } from './plain-error.js'
 import { applySnapshot } from './terminal-attach.js'
@@ -81,6 +84,40 @@ export interface TerminalSessionOptions {
 
 const KEYBOARD_TAKEN = /typing in this terminal/i
 
+/** The rows of a command's output shown under its box; the terminal holds the rest. */
+const OUTPUT_ROWS = 1_000
+
+/** The rows from `from` to the cursor, a wrapped row joined to the one it continues. */
+function textFrom(term: Terminal, from: number): string {
+	const buffer = term.buffer.normal
+	const last = buffer.baseY + buffer.cursorY
+	let text = ''
+	const first = Math.max(0, from, last - OUTPUT_ROWS + 1)
+	for (let row = first; row <= last; row++) {
+		const line = buffer.getLine(row)
+		if (!line) continue
+		const continues = row < last && buffer.getLine(row + 1)?.isWrapped === true
+		if (row > first && !line.isWrapped) text += '\n'
+		text += line.translateToString(!continues)
+	}
+	return text.replace(/\n+$/u, '')
+}
+
+/** The command this terminal was started on, while it is followed. */
+interface Followed {
+	/** Something more was drawn. */
+	drawn(): void
+	/** The first of the output is not among what is held: what the screen shows is what there is. */
+	fromScreen(): void
+	/** The sequence that says the command is over. */
+	readonly end: string
+	/** Keeps an interrupt asked for before the line has begun; false when it is to go now. */
+	holdInterrupt(): boolean
+	/** The command is over, or will never say that it is. */
+	finish(how?: Pick<CommandProgress, 'lost'>): void
+	closed(): void
+}
+
 /**
  * One terminal as this window sees it: the emulator, the stream into it and the keyboard out of it.
  *
@@ -111,7 +148,7 @@ export class TerminalSession {
 	}
 	private attachToken = 0
 	private held: string | undefined
-	private queued: string | undefined
+	private followed: Followed | undefined
 
 	constructor(
 		private readonly api: TerminalSessionApi,
@@ -153,14 +190,10 @@ export class TerminalSession {
 			}),
 		)
 		this.feed = new TerminalFeed(
-			(data) => this.term.write(data),
+			(data) => this.draw(data),
 			() => void this.attach({ fromOffset: this.feed.next }),
 		)
-		// The person typing or pasting takes the keyboard: a line still waiting is not typed into theirs.
-		this.term.onData((data) => {
-			this.queued = undefined
-			this.send(data)
-		})
+		this.term.onData((data) => this.send(data))
 		this.term.onResize(() => this.syncSize())
 		this.term.attachCustomKeyEventHandler((event) => this.key(event))
 		this.stop = this.api.onTerminalEvent((event) => this.onEvent(event))
@@ -181,25 +214,98 @@ export class TerminalSession {
 		// An ended session has nothing to type into; its cursor would only be a solid block.
 		if (patch.phase === 'ended' && !this.disposed) this.term.write('\u001b[?25l')
 		for (const listener of [...this.listeners]) listener()
-		if (patch.phase === 'ended' || patch.phase === 'failed') this.queued = undefined
-		else this.typeQueued()
 	}
 
 	/**
-	 * Types one line and runs it, once this view holds the keyboard and the program has printed
-	 * something to type after. It is typed once, or never if the terminal ends first.
+	 * Tell `changed` how the command this terminal was started on goes: its output is what is drawn
+	 * between the two marks its shell writes (`shared/command-marks.ts`). The terminal is read from
+	 * its first character, so a command that has already finished is not missed.
 	 */
-	run(line: string): void {
-		this.queued = `${line}\r`
-		this.typeQueued()
+	follow(mark: string, changed: (progress: CommandProgress) => void): void {
+		let start: IMarker | undefined
+		let begun = false
+		let over = false
+		let interrupted = false
+		// A first row that has scrolled out of what is kept leaves its marker at no row.
+		const output = () => (begun ? textFrom(this.term, start?.line ?? 0) : '')
+		const finish: Followed['finish'] = (how) => {
+			if (over) return
+			const last = output()
+			over = true
+			changed({ running: false, output: last, ...how })
+		}
+		const marks = this.term.parser.registerOscHandler(COMMAND_MARK_CODE, (data) => {
+			if (data === commandMarkData(mark, 'begin')) {
+				begun = true
+				start = this.term.registerMarker(0) ?? undefined
+				if (interrupted) this.interrupt()
+				interrupted = false
+				// Read here: what follows in the same chunk is the next prompt.
+			} else if (data === commandMarkData(mark, 'end')) finish()
+			return true
+		})
+		// A reset (`ESC c`) wipes the screen and leaves the marker at its old row: read from the first.
+		const resets = this.term.parser.registerEscHandler({ final: 'c' }, () => {
+			if (begun) {
+				start?.dispose()
+				start = undefined
+			}
+			return false
+		})
+		this.followed = {
+			end: `\u001b]${commandMark(mark, 'end')}`,
+			holdInterrupt: () => {
+				if (begun || over || interrupted) return false
+				interrupted = true
+				return true
+			},
+			drawn: () => {
+				if (!over) changed({ output: output() })
+			},
+			fromScreen: () => {
+				begun = true
+				start = undefined
+			},
+			finish,
+			closed: () => {
+				finish()
+				marks.dispose()
+				resets.dispose()
+				changed({ closed: true })
+			},
+		}
+		// What an earlier attach drew is drawn again from the start.
+		if (this.feed.next) this.term.reset()
+		void this.attach({ fromOffset: 0 })
 	}
 
-	private typeQueued(): void {
-		const line = this.queued
-		if (line === undefined || !this.current.writer || this.current.phase !== 'live') return
-		if (!this.feed.next) return
-		this.queued = undefined
-		this.send(line)
+	/**
+	 * Interrupt the program in front, as Ctrl+C typed in the terminal does. A line run from a reply
+	 * has none until it begins: a shell still starting dies of an interrupt, or drops the line and
+	 * never says it is over. So it is sent when the line begins; a second press goes at once.
+	 */
+	interrupt(): void {
+		if (this.followed?.holdInterrupt()) return
+		this.send('\u0003')
+	}
+
+	/**
+	 * A picture of the screen keeps no marks, so an end mark printed before it was taken is looked
+	 * for in the last of what the host still holds. Half of what it holds: more may be printed before
+	 * the answer, and a stretch that has since been dropped is answered with a picture again.
+	 */
+	private async findEnd(followed: Followed, end: number): Promise<void> {
+		const tail = await this.api
+			.attachTerminal(this.tabId, this.viewerId, {
+				fromOffset: Math.max(0, end - TERMINAL_LIMITS.ringCapacity / 2),
+			})
+			.catch(() => undefined)
+		if (tail?.mode === 'replay' && tail.data.includes(followed.end))
+			this.term.write('', () => followed.finish())
+	}
+
+	private draw(data: string): void {
+		this.term.write(data, () => this.followed?.drawn())
 	}
 
 	/** Show the terminal inside `host`. The emulator is made once and moved between hosts. */
@@ -434,10 +540,12 @@ export class TerminalSession {
 
 	private onEvent(event: TerminalEvent): void {
 		if (event.tabId !== this.tabId || this.disposed) return
-		if (event.kind === 'data') {
-			this.feed.accept(event.offset, event.data)
-			this.typeQueued()
-		} else
+		if (event.kind === 'data') this.feed.accept(event.offset, event.data)
+		else {
+			// A shell that left by itself (`exit`) ended its command; a host that went away did not say.
+			const how = event.exitCode === undefined ? { lost: true as const } : undefined
+			// Behind the writes still queued, so an end mark among them is read first.
+			this.term.write('', () => this.followed?.finish(how))
 			this.update({
 				phase: 'ended',
 				status: 'exited',
@@ -445,6 +553,7 @@ export class TerminalSession {
 				...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
 				...(event.signal === undefined || event.signal === 0 ? {} : { signal: event.signal }),
 			})
+		}
 	}
 
 	private async attach(options: TerminalAttachOptions): Promise<void> {
@@ -469,6 +578,7 @@ export class TerminalSession {
 			}
 		} catch (error) {
 			if (token !== this.attachToken || this.disposed) return
+			this.followed?.finish({ lost: true })
 			this.update({
 				phase: 'failed',
 				error: plainErrorText(error, 'start the terminal'),
@@ -477,13 +587,20 @@ export class TerminalSession {
 		}
 		if (token !== this.attachToken || this.disposed) return
 		if (result.mode === 'snapshot') {
+			this.followed?.fromScreen()
 			applySnapshot(this.term, result)
+			this.term.write('', () => this.followed?.drawn())
 			this.feed.reset(result.end)
+			if (this.followed) void this.findEnd(this.followed, result.end)
 		} else {
-			this.term.write(result.data)
+			// A replay from the first character is drawn at the size it was printed at.
+			if (options.fromOffset === 0 && result.cols && result.rows)
+				this.term.resize(result.cols, result.rows)
+			this.draw(result.data)
 			this.feed.resume(result.end)
 		}
 		const ended = result.status !== 'running'
+		if (ended) this.term.write('', () => this.followed?.finish())
 		this.update({
 			phase: ended ? 'ended' : 'live',
 			status: result.status,
@@ -494,7 +611,7 @@ export class TerminalSession {
 		})
 		// The screen was drawn at the host's size; fit it to this view again (a watching or ended view
 		// has no other trigger, so it would stay at the host's size). A writer's fit resizes the host.
-		if (result.mode === 'snapshot') this.refit()
+		if (result.mode === 'snapshot' || options.fromOffset === 0) this.refit()
 		if (result.writer) {
 			this.sentSize = ''
 			this.syncSize()
@@ -503,6 +620,7 @@ export class TerminalSession {
 
 	dispose(): void {
 		if (this.disposed) return
+		this.followed?.closed()
 		this.disposed = true
 		this.stop()
 		this.listeners.clear()

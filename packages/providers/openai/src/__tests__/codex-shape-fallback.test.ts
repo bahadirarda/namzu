@@ -230,3 +230,119 @@ describe('subscription route shape fallback', () => {
 		])
 	})
 })
+
+describe('a hosted search and its sources', () => {
+	beforeEach(() => resetSubscriptionDowngrade())
+
+	const SOURCES = 'web_search_call.action.sources'
+	const SEARCHING: ChatCompletionParams = { ...PARAMS, webSearch: { mode: 'live' } }
+
+	it('asks for the sources on a request that can search, and on no other', async () => {
+		const { run, calls } = setup(async () => finishedStream())
+		await run(SEARCHING)
+		await run()
+		expect(calls()[0]?.[0].include).toEqual(['reasoning.encrypted_content', SOURCES])
+		expect(calls()[1]?.[0].include).toEqual(['reasoning.encrypted_content'])
+	})
+
+	it('resends without the ask after a 400 refusing it, and does not ask again', async () => {
+		let n = 0
+		const { run, calls } = setup(async () => {
+			if (n++ === 0) throw badRequest(`Invalid value: '${SOURCES}'.`)
+			return finishedStream()
+		})
+		await run(SEARCHING)
+		await run(SEARCHING)
+		expect(calls()).toHaveLength(3)
+		for (const [body] of calls().slice(1)) {
+			expect(body.include).toEqual(['reasoning.encrypted_content'])
+			// The search itself is still offered, and nothing else of the request changed.
+			expect(body.tools).toEqual(calls()[0]?.[0].tools)
+			expect(body.input).toEqual(calls()[0]?.[0].input)
+		}
+	})
+
+	it('does the same on the API key route', async () => {
+		const provider = new CodexProvider({
+			responsesApi: true,
+			apiKey: 'fixture',
+			model: 'gpt-fixture',
+		})
+		const create = vi.fn(async (body: { include?: string[] }) => {
+			if (body.include?.includes(SOURCES)) throw badRequest(`Unknown include: ${SOURCES}`)
+			return finishedStream()
+		})
+		;(provider as unknown as { client: { responses: unknown; baseURL: string } }).client = {
+			baseURL: 'https://api.example.invalid/v1',
+			responses: { create },
+		}
+		for await (const _chunk of provider.chatStream({
+			model: 'gpt-fixture',
+			messages: [{ role: 'user', content: 'hello' }],
+			webSearch: { mode: 'live' },
+		})) {
+			// The stream is only drained.
+		}
+		expect(create.mock.calls.map(([body]) => body.include)).toEqual([
+			['reasoning.encrypted_content', SOURCES],
+			['reasoning.encrypted_content'],
+		])
+	})
+
+	it('sends a finished search back without the sources it named', async () => {
+		const search = {
+			type: 'web_search_call',
+			id: 'ws_1',
+			status: 'completed',
+			action: { type: 'search', query: 'q' },
+		}
+		const named = {
+			...search,
+			action: { ...search.action, sources: [{ type: 'url', url: 'https://example.invalid/' }] },
+		}
+		let n = 0
+		const { fn, calls } = setup(async () =>
+			n++ === 0
+				? (async function* () {
+						yield {
+							type: 'response.completed',
+							response: { id: 'resp_search', output: [named], usage: {} },
+						}
+					})()
+				: finishedStream(),
+		)
+		const provider = new CodexProvider({
+			accessToken: 'access',
+			accountId: 'account',
+			model: 'gpt-fixture',
+		})
+		;(provider as unknown as { client: { responses: { create: unknown } } }).client.responses = {
+			create: fn,
+		}
+		let replayState: unknown
+		for await (const chunk of provider.chatStream(SEARCHING))
+			replayState = chunk.replayState ?? replayState
+		const source = { type: 'model', providerId: 'codex', model: 'gpt-fixture', chainIndex: 0 }
+		for await (const _chunk of provider.chatStream({
+			...SEARCHING,
+			messages: [
+				...SEARCHING.messages,
+				{ role: 'assistant', content: null, source: { ...source, replayState } },
+				{ role: 'user', content: 'and again' },
+			] as ChatCompletionParams['messages'],
+		})) {
+			// The stream is only drained.
+		}
+		expect(calls()[1]?.[0].input).toContainEqual(search)
+		// What was kept with the reply is not touched.
+		expect(replayState).toMatchObject({ items: [named] })
+	})
+
+	it('leaves another refusal to fail the turn', async () => {
+		const { run, calls } = setup(async () => {
+			throw badRequest('The context is too long.')
+		})
+		await expect(run(SEARCHING)).rejects.toThrow()
+		expect(calls()).toHaveLength(1)
+	})
+})

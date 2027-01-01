@@ -286,7 +286,12 @@ import {
 	furtherProjectFolders,
 	readNewProjectInput,
 } from './new-project-folders.js'
-import { windowsNotificationsBlocked } from './notification-permission.js'
+import {
+	MAC_NOTIFICATION_LIBRARY,
+	macNotificationSettingsUrl,
+	macNotificationsBlocked,
+	windowsNotificationsBlocked,
+} from './notification-permission.js'
 import { NotificationSounds } from './notification-sound.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
@@ -3367,6 +3372,14 @@ function bringMainWindow(): BrowserWindow | undefined {
 		},
 	})
 }
+/** What the system says about Namzu's notifications; false where it cannot be read. */
+async function systemBlocksNotifications(): Promise<boolean> {
+	if (process.platform === 'win32') return windowsNotificationsBlocked(APP_USER_MODEL_ID)
+	// Only a packed app carries the library; one run from source says nothing.
+	if (process.platform === 'darwin' && app.isPackaged)
+		return macNotificationsBlocked(join(process.resourcesPath, 'native', MAC_NOTIFICATION_LIBRARY))
+	return false
+}
 async function osState(): Promise<OsState> {
 	await trayController.settled()
 	// The system's answer is the truth: a startup entry changed outside Namzu is adopted as the wish.
@@ -3407,9 +3420,7 @@ async function osState(): Promise<OsState> {
 				: {}),
 		},
 		...(meteredWatch.available() ? { metered: { state: meteredWatch.state() } } : {}),
-		...(process.platform === 'win32' && (await windowsNotificationsBlocked(APP_USER_MODEL_ID))
-			? { notificationsBlocked: true as const }
-			: {}),
+		...((await systemBlocksNotifications()) ? { notificationsBlocked: true as const } : {}),
 	}
 }
 /**
@@ -4415,6 +4426,8 @@ function register(): void {
 	)
 	handle('openNotificationSettings', async () => {
 		if (process.platform === 'win32') await shell.openExternal('ms-settings:notifications')
+		if (process.platform === 'darwin')
+			await shell.openExternal(macNotificationSettingsUrl(APP_USER_MODEL_ID))
 	})
 	handleWindow('takePendingEntries', ({ id }, only: unknown) =>
 		pendingEntries.take(Date.now(), id, only === 'computerUse'),

@@ -33,6 +33,13 @@ export const TERMINAL_METHODS = {
  */
 export const TERMINAL_SCREEN_METHOD = 'namzu/terminal/screen'
 
+/**
+ * Listed beside the terminal methods by a host that takes `orderedOutput` on `create`. The
+ * application asks for it only where this is listed: a host without it refuses a field it does not
+ * know.
+ */
+export const TERMINAL_ORDERED_OUTPUT_METHOD = 'namzu/terminal/ordered-output'
+
 export const TERMINAL_NOTIFICATIONS = {
 	data: 'namzu/terminal/data',
 	exit: 'namzu/terminal/exit',
@@ -205,13 +212,21 @@ export interface CreateRequest {
 	readonly cols: number
 	readonly rows: number
 	readonly title?: string
+	/** The output is read back by marks in it, so it has to arrive in the order it was written. */
+	readonly orderedOutput?: boolean
 }
 
 const ENV_NAME = /^[^=\0\s][^=\0]*$/u
 
 export function readCreate(raw: unknown): CreateRequest {
 	const params = record(raw, 'terminal create')
-	exact(params, ['cwd', 'command', 'args', 'env', 'cols', 'rows', 'title'], 'terminal create')
+	exact(
+		params,
+		['cwd', 'command', 'args', 'env', 'cols', 'rows', 'title', 'orderedOutput'],
+		'terminal create',
+	)
+	if (params.orderedOutput !== undefined && typeof params.orderedOutput !== 'boolean')
+		throw new TerminalRequestError('Invalid orderedOutput.')
 	const args: string[] = []
 	if (params.args !== undefined) {
 		if (!Array.isArray(params.args) || params.args.length > TERMINAL_LIMITS.maxArgs)
@@ -248,6 +263,7 @@ export function readCreate(raw: unknown): CreateRequest {
 		...(params.title === undefined
 			? {}
 			: { title: text(params, 'title', TERMINAL_LIMITS.maxTitle) }),
+		...(params.orderedOutput === true ? { orderedOutput: true } : {}),
 	}
 }
 

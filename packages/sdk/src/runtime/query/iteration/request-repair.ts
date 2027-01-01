@@ -28,6 +28,13 @@ import { isProviderRejectedImageError } from './provider-rejected-image.js'
  * parameter the model refuses, and take rejected media out of the OUTGOING
  * request. Stored history is never edited.
  *
+ * **A changed conversation.** A service that ties thinking to what came before
+ * it refuses a request whose system prompt, tools or earlier messages have
+ * changed since. The thinking that request held is left out from then on, the
+ * thinking setting stays, and what the model thinks next is sent back as usual.
+ * If that is refused the same way, the prefix is moving under every request,
+ * and no thinking is sent for the rest of the run.
+ *
  * **Nothing is remembered on a guess.** Every repair is a guess about what the
  * provider objected to. What it teaches (a parameter to leave out, reasoning to
  * strip, media to omit, a media limit) is kept for the run only once a resend
@@ -74,7 +81,11 @@ export interface RequestRepairHooks {
 
 type Rejection =
 	| { readonly kind: 'tool-pairing' }
-	| { readonly kind: 'reasoning' }
+	| {
+			readonly kind: 'reasoning'
+			/** The thinking is tied to a prefix that has since changed. */
+			readonly bound?: boolean
+	  }
 	| { readonly kind: 'parameter'; readonly parameters: readonly RejectedParameter[] }
 	| {
 			readonly kind: 'media'
@@ -103,6 +114,9 @@ const REASONING_CODES: ReadonlySet<string> = new Set([
 
 const TOOL_PAIRING =
 	/\btool_use\b.{0,120}\btool_result\b|\btool_result\b.{0,120}\btool_use\b|unexpected\s+`?tool_use_id`?|tool_use\s+ids?\s+must\s+be\s+unique|\btool_call_id\b|role\s+'tool'\s+must\s+be\s+a\s+response|'tool_calls'\s+must\s+be\s+followed|Expected\s+toolResult\s+blocks|function\s+call\s+turn\s+comes\s+immediately|number\s+of\s+function\s+response\s+parts/i
+
+/** The only part of that refusal the service says to rely on; the rest of the message varies. */
+const BOUND_REASONING = /\bblock is bound to a different conversation\b/i
 
 const REASONING =
 	/\bthought[_ ]?signature\b|`?signature`?\s+in\s+`?(?:thinking|redacted_thinking)|\b(?:thinking|redacted_thinking)\s+blocks?\b.{0,160}\b(?:cannot|can['’]t|must|invalid|modified|expected)|\bexpected\s+`?(?:thinking|redacted_thinking)`?|\bencrypted[_ ]content\b|\breasoning\s+item\b|\bitem\s+'rs_[^']*'|\bof\s+type\s+'reasoning'/i
@@ -215,6 +229,7 @@ export function classifyRequestRejection(
 	const text = error.detail ?? error.message
 	const code = error.providerCode
 
+	if (BOUND_REASONING.test(text)) return { kind: 'reasoning', bound: true }
 	if (code !== undefined && REASONING_CODES.has(code)) return { kind: 'reasoning' }
 	if (REASONING.test(text)) return { kind: 'reasoning' }
 	if (TOOL_PAIRING.test(text)) return { kind: 'tool-pairing' }
@@ -342,9 +357,25 @@ function removeMedia(
 	})
 }
 
-function stripReasoning(messages: readonly Message[]): Message[] {
+/** What tells one assistant message's thinking from another's; `undefined` when it holds none. */
+function thinkingOf(message: Message): string | undefined {
+	if (message.role !== 'assistant') return undefined
+	const assistant = message as AssistantMessage
+	const state = (assistant.source as { replayState?: unknown } | undefined)?.replayState
+	if (assistant.reasoning === undefined && state === undefined) return undefined
+	return createHash('sha256')
+		.update(JSON.stringify([assistant.reasoning, state]))
+		.digest('hex')
+}
+
+/** The request without its reasoning, or without only the thinking that `only` names. */
+function stripReasoning(messages: readonly Message[], only?: ReadonlySet<string>): Message[] {
 	let changed = false
 	const out = messages.map((message) => {
+		if (only !== undefined) {
+			const thinking = thinkingOf(message)
+			if (thinking === undefined || !only.has(thinking)) return message
+		}
 		// A service's compacted state is encrypted reasoning too; without it the
 		// summary message's text is sent.
 		if (isServerCompactionSummary(message)) {
@@ -427,6 +458,8 @@ function mediaAtWireIndex(
 interface Learned {
 	readonly latched: Map<string, Set<RejectedParameter>>
 	readonly reasoningOff: Set<string>
+	/** By route, the thinking left out because the conversation before it has changed. */
+	readonly staleReasoning: Map<string, Set<string>>
 	readonly rejectedMedia: Set<string>
 	mediaLimit: number | undefined
 }
@@ -434,6 +467,7 @@ interface Learned {
 const emptyLearned = (): Learned => ({
 	latched: new Map(),
 	reasoningOff: new Set(),
+	staleReasoning: new Map(),
 	rejectedMedia: new Set(),
 	mediaLimit: undefined,
 })
@@ -491,7 +525,9 @@ export class RequestRepair {
 		if (latched) next = withoutParameters(next, latched)
 
 		let messages = next.messages
+		const stale = this.learned.staleReasoning.get(key)
 		if (this.learned.reasoningOff.has(key)) messages = stripReasoning(messages)
+		else if (stale) messages = stripReasoning(messages, stale)
 		messages = this.applyMediaMemory(messages)
 		messages = this.pair(messages)
 		return withCitedAddressesFor(
@@ -539,6 +575,9 @@ export class RequestRepair {
 			this.learned.latched.set(key, set)
 		}
 		for (const key of pending.reasoningOff) this.learned.reasoningOff.add(key)
+		for (const [key, thinking] of pending.staleReasoning) {
+			this.learned.staleReasoning.set(key, thinking)
+		}
 		for (const fingerprint of pending.rejectedMedia) this.learned.rejectedMedia.add(fingerprint)
 		if (pending.mediaLimit !== undefined) {
 			this.learned.mediaLimit = Math.min(
@@ -572,12 +611,20 @@ export class RequestRepair {
 				spent.add('reasoning')
 				const messages = stripReasoning(params.messages)
 				if (messages === params.messages) return null
+				if (rejection.bound && !this.learned.staleReasoning.has(key)) {
+					const thinking = params.messages.map(thinkingOf).filter((id) => id !== undefined)
+					pending.staleReasoning.set(key, new Set(thinking))
+					this.hooks.debug?.(`Retrying without the thinking of a changed conversation (${key})`)
+					return { ...params, messages }
+				}
 				pending.reasoningOff.add(key)
 				let next: ChatCompletionParams = { ...params, messages }
 				// With thinking on, a tool turn that carries no thinking block is
 				// itself refused ("Expected `thinking` … but found `tool_use`"), so
 				// the two go together: neither is asked for in this resend.
-				if (params.thinking !== undefined && params.thinking.type !== 'disabled') {
+				// A model that ties thinking to its prefix has no such rule, so a
+				// changed conversation leaves the setting as it was.
+				if (!rejection.bound && params.thinking && params.thinking.type !== 'disabled') {
 					next = withoutParameters(next, new Set<RejectedParameter>(['thinking']))
 					const names = pending.latched.get(key) ?? new Set<RejectedParameter>()
 					names.add('thinking')
