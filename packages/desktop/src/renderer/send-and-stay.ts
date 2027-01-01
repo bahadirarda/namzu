@@ -148,6 +148,22 @@ export function sendHeld(
 }
 
 /**
+ * An Enter whose box went over to a conversation that came just after the key, with the words it was
+ * pressed on: it waits in the box `now` in front, until that conversation is read. Nothing where
+ * these are not the words it was pressed on, or where the same box is still in front.
+ */
+export function pressGoneOver(
+	atEnter: BoxHeld,
+	how: Pick<HeldPress, 'delivery' | 'stay'>,
+	now: BoxHeld,
+): HeldPress | undefined {
+	if (now.owner === atEnter.owner || now.words !== atEnter.words) return undefined
+	if (!atEnter.words.trim() && !atEnter.files) return undefined
+	// Its files are named anew where they went.
+	return { ...how, ...now, files: undefined, reading: true }
+}
+
+/**
  * A press kept while a conversation was being read, as it goes out once the read ends: what was
  * read may say that a reply is running, which the press could not know. A person whose messages
  * wait for a running reply has this one wait too.

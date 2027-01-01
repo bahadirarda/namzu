@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { type TerminalEvent, TerminalManager } from '../manager.js'
 import { type CreateRequest, TERMINAL_LIMITS } from '../protocol.js'
 import type { HostPtyModule } from '../pty.js'
-import { fakeBinding, manualDefer } from './support/fake-pty.js'
+import { type FakePty, fakeBinding, manualDefer } from './support/fake-pty.js'
 
 const request = (over: Partial<CreateRequest> = {}): CreateRequest => ({
 	args: [],
@@ -227,12 +227,13 @@ describe('creating', () => {
 		expect(spawned[0]?.file).toBe('/bin/sh')
 	})
 
+	// A folder is resolved against the real filesystem, so the tests that name one run as this system.
 	it('refuses a folder outside the project, a relative one, and a missing one', async () => {
-		const { manager } = setup()
+		const { manager } = setup({ platform: process.platform })
 		await expect(manager.create(request({ cwd: '/' }))).rejects.toThrow(/project folder or below/)
 		await expect(manager.create(request({ cwd: 'sub' }))).rejects.toThrow(/absolute/)
 		await expect(
-			manager.create(request({ cwd: `${process.cwd()}/does-not-exist` })),
+			manager.create(request({ cwd: join(process.cwd(), 'does-not-exist') })),
 		).rejects.toThrow(/does not exist/)
 		await expect(manager.create(request({ cwd: `${process.cwd()}-sibling` }))).rejects.toThrow(
 			/project folder or below/,
@@ -255,9 +256,9 @@ describe('creating', () => {
 	)
 
 	it('accepts a folder below the project', async () => {
-		const { manager } = setup()
-		const info = await manager.create(request({ cwd: `${process.cwd()}/src` }))
-		expect(info.cwd).toBe(`${process.cwd()}/src`)
+		const { manager } = setup({ platform: process.platform })
+		const info = await manager.create(request({ cwd: join(process.cwd(), 'src') }))
+		expect(info.cwd).toBe(join(process.cwd(), 'src'))
 	})
 
 	it('starts in the home folder itself for a conversation without a project, and nowhere below it', async () => {
@@ -609,6 +610,53 @@ describe('ending', () => {
 		const info = await manager.create(request({ cwd: undefined }))
 		void manager.kill(info.id)
 		expect(spawned[0]?.kills).toEqual([undefined])
+	})
+
+	/** A Windows terminal whose hold on the binding says what is let go of, and when. */
+	async function held(manager: TerminalManager, spawned: FakePty[], released: string[]) {
+		const { id } = await manager.create(request({ cwd: undefined }))
+		const pty = spawned.at(-1) as FakePty
+		Object.assign(pty, {
+			_agent: {
+				inSocket: { destroy: () => released.push('input') },
+				_conoutSocketWorker: { dispose: () => released.push('reader') },
+			},
+		})
+		return { id, pty }
+	}
+
+	it('lets go of the output thread at the exit, and of the console when the person closes', async () => {
+		const { manager, spawned } = setup({ platform: 'win32' })
+		const released: string[] = []
+		const { id, pty } = await held(manager, spawned, released)
+		pty.print('last words')
+		expect(released).toEqual([])
+		pty.end(0)
+		// A program still running on that console outlives the shell, as long as the terminal is kept.
+		expect(released).toEqual(['reader'])
+		await manager.close(id, { console: true })
+		expect(released).toEqual(['reader', 'input'])
+		expect(pty.kills).toEqual([])
+	})
+
+	it('leaves the console of an ended terminal when nobody asked for it to be closed', async () => {
+		const { manager, spawned } = setup({ platform: 'win32' })
+		const released: string[] = []
+		// The application letting one go by itself: the plain close.
+		const plain = await held(manager, spawned, released)
+		plain.pty.end(0)
+		await manager.close(plain.id)
+		// The limit forgetting the oldest ended one to make room.
+		const oldest = await held(manager, spawned, released)
+		oldest.pty.end(0)
+		for (let n = 0; n < TERMINAL_LIMITS.maxTerminals; n++)
+			await manager.create(request({ cwd: undefined }))
+		expect(manager.list().map((terminal) => terminal.id)).not.toContain(oldest.id)
+		// The host going.
+		const closing = manager.closeAll()
+		for (const pty of spawned) pty.end(0)
+		await closing
+		expect(released).toEqual(['reader', 'reader'])
 	})
 
 	it('close ends a running terminal and forgets it', async () => {

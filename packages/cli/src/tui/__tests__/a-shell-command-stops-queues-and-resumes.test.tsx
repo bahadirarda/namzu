@@ -92,7 +92,8 @@ vi.mock('../agent.js', async (importOriginal) => {
 	}
 })
 
-const { App, promptHistoryFromConversation } = await import('../App.js')
+const { App } = await import('../App.js')
+const { promptHistoryFromConversation } = await import('../project-conversation.js')
 const ctx: TuiContext = { cwd: process.cwd(), version: '0.0.0-test' }
 /** With the setting that answers a finished `!` command by itself. */
 const answering: TuiContext = { ...ctx, tui: { respondToShellCommands: true } }

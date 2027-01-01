@@ -163,7 +163,11 @@ describe('where open_url is mounted', () => {
 			.filter((file) => /openUrl:\s*true/.test(readFileSync(file, 'utf8')))
 			.map((file) => relative(SRC, file).replaceAll('\\', '/'))
 			.sort()
-		expect(mounting).toEqual(['commands/exec.ts', 'config/session-options.ts', 'tui/App.tsx'])
+		expect(mounting).toEqual([
+			'commands/exec.ts',
+			'config/session-options.ts',
+			'tui/app-sessions.ts',
+		])
 		for (const surface of [
 			'commands/exec-json.ts',
 			'commands/drain.ts',

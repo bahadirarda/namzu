@@ -49,7 +49,7 @@ describe('where the schedule tools are registered', () => {
 		expect(filesMentioning(/extraTools:/)).toEqual([
 			'commands/acp.ts',
 			'schedule/fire/fire.ts',
-			'tui/App.tsx',
+			'tui/app-sessions.ts',
 		])
 		// The desktop host hands over the skill-save tool and, when its host descriptor says a person
 		// can confirm on a card, the schedule tool: never the loops, timers or wake-up.

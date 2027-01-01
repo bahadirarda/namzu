@@ -1,6 +1,14 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	writeFileSync,
+	writeSync,
+} from 'node:fs'
 import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -307,6 +315,8 @@ import {
 	continueSetupCommand,
 	isEverydayLaunch,
 	palComputerEnvironment,
+	palComputerMayExist,
+	palComputerSetupFolder,
 	palComputerSetupSettings,
 	restartPc,
 } from './pal-computer-env.js'
@@ -1116,7 +1126,8 @@ const macPath =
 			})
 		: undefined
 // The app's own Node, npm and (on Windows) Git for what the engine starts when the machine has none.
-// `settingsStore` is made further down; the closures run only when an engine starts.
+// `settingsStore` is made further down; the closures run only at `toolchain.prepare`, right after it,
+// and when an engine starts.
 const toolchain = createToolchain({
 	platform: process.platform,
 	resourcesPath: process.resourcesPath,
@@ -1210,11 +1221,11 @@ const engineDelivery = createEngineDelivery({
 // The host is told which app it serves; the number is the app's own, read at run time.
 const command: RuntimeCommand = {
 	...hostCommand,
-	transformEnv: (env) =>
+	transformEnv: async (env) =>
 		withDocumentRuntime(
 			withPackedCuaDriver(
 				withPackedNativeHelper(
-					toolchain.env(macPath ? { ...env, PATH: process.env.PATH } : env),
+					await toolchain.env(macPath ? { ...env, PATH: process.env.PATH } : env),
 					process.resourcesPath,
 				),
 				process.resourcesPath,
@@ -1291,19 +1302,16 @@ const cliCommand: ComputerCliCommand | (() => Promise<ComputerCliLease>) = engin
 			return {
 				program: process.execPath,
 				prefix: desktopCliPrefix(lease.entry),
-				env: toolchain.env({ ...process.env, ELECTRON_RUN_AS_NODE: '1' }),
+				env: await toolchain.env({ ...process.env, ELECTRON_RUN_AS_NODE: '1' }),
 				release: lease.release,
 			}
 		}
 	: cliEntry
-		? {
+		? async () => ({
 				program: process.execPath,
 				prefix: desktopCliPrefix(cliEntry),
-				// Read at each use, not when this module loads: it reads `settingsStore`, made further down.
-				get env() {
-					return toolchain.env({ ...process.env, ELECTRON_RUN_AS_NODE: '1' })
-				},
-			}
+				env: await toolchain.env({ ...process.env, ELECTRON_RUN_AS_NODE: '1' }),
+			})
 		: process.platform === 'win32'
 			? {
 					program: process.env.ComSpec ?? 'cmd.exe',
@@ -1332,6 +1340,13 @@ const palComputerIdle = new IdleStopper({
 	delayMs: palComputerSettings.idleMs,
 	stop: (timeoutMs) => palComputerSetup.stopIdle(timeoutMs),
 	busy: () => palComputerSetup.isRunning(),
+	mayExist: () =>
+		palComputerMayExist({
+			setupFolder: palComputerSetupFolder(process.platform, process.env, app.getPath('home')),
+			palsFolder: join(namzuHome(), 'pals'),
+			exists: existsSync,
+			names: (path) => readdirSync(path),
+		}),
 	schedule: (ms, run) => {
 		const timer = setTimeout(run, ms)
 		timer.unref()
@@ -2597,6 +2612,8 @@ const settingsStore = new DesktopSettingsStore({
 		}),
 	onDamaged: (movedAside) => noteDamagedFile('settings', movedAside),
 })
+// Every engine start needs this answer: asked while the app gets ready, so that none waits for it.
+toolchain.prepare(process.env)
 const spellChecking = new SpellChecking(() => settingsStore.get().spellCheck)
 // Registered before the app is ready, so no window's session is missed.
 app.on('session-created', (made) => spellChecking.add(made))
@@ -4161,7 +4178,7 @@ function register(): void {
 		// A terminal lives as long as its tab: closing the tab ends the process tree.
 		if (action.kind === 'close' && isTerminalTabId(action.tabId))
 			void terminals
-				.close(action.tabId)
+				.close(action.tabId, { byPerson: true })
 				.catch((error) => diagnostics.record('ipc_failed', { operation: 'closeTerminal', error }))
 		if (view.outgoingTransfer) watchTransfer(view.outgoingTransfer.id)
 		if (view.pendingTransfer) watchTransfer(view.pendingTransfer.id)
@@ -4565,7 +4582,7 @@ function register(): void {
 		workspace.assertWindowWritable(windowId)
 		const placed = locateWorkspaceTab(workspace.snapshot(), tabId)
 		if (placed) workspace.assertOwner(windowId, tabId)
-		await terminals.close(tabId)
+		await terminals.close(tabId, { byPerson: true })
 		if (placed) workspace.retireTabs([tabId])
 	})
 	handle('settings', () => settingsStore.get())
@@ -7837,8 +7854,8 @@ const engineUpdates: EngineUpdates = new EngineUpdates({
 	runQuietly: quietRunner({}),
 	// The npm that installs a program runs with its own folder first on PATH, so the Node beside it
 	// (the machine's, or the app's own) is the one npm starts.
-	installEnv: (npm) => {
-		const base = toolchain.env(process.env)
+	installEnv: async (npm) => {
+		const base = await toolchain.env(process.env)
 		const key =
 			process.platform === 'win32'
 				? (Object.keys(base).find((name) => name.toLowerCase() === 'path') ?? 'Path')

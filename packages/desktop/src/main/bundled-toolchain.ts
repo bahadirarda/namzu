@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, statSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
+import { Worker } from 'node:worker_threads'
 
 /**
  * The tools an installed Desktop carries so nothing has to be installed by hand: a Node (the app's
@@ -83,27 +83,44 @@ const regularFile = (path: string): boolean => {
 	}
 }
 
-const versions = new Map<string, string | undefined>()
+/**
+ * The question, as a thread of its own asks it. Windows starts a program on the thread that asks, and a
+ * virus scanner may look through all of `node.exe` first: on the main thread the window would wait.
+ */
+const ASK_VERSION = `
+const { parentPort, workerData } = require('node:worker_threads')
+require('node:child_process').execFile(
+	workerData,
+	['--version'],
+	{ encoding: 'utf8', timeout: 3000, windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined } },
+	(error, output) => parentPort.postMessage(error ? undefined : output),
+)
+`
+
+const versions = new Map<string, Promise<string | undefined>>()
 
 /** What `node --version` prints for the program at `path`, or undefined when it does not run. Asked once per path. */
-export function runNodeVersion(path: string): string | undefined {
-	if (versions.has(path)) return versions.get(path)
-	const output = readNodeVersion(path)
-	versions.set(path, output)
-	return output
+export function nodeVersion(path: string): Promise<string | undefined> {
+	const known = versions.get(path)
+	if (known) return known
+	const asked = askNodeVersion(path)
+	versions.set(path, asked)
+	return asked
 }
 
-function readNodeVersion(path: string): string | undefined {
-	try {
-		return execFileSync(path, ['--version'], {
-			encoding: 'utf8',
-			timeout: 3000,
-			windowsHide: true,
-			env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
-		})
-	} catch {
-		return undefined
-	}
+function askNodeVersion(path: string): Promise<string | undefined> {
+	return new Promise((resolve) => {
+		try {
+			const worker = new Worker(ASK_VERSION, { eval: true, workerData: path })
+			worker.once('message', (output: unknown) =>
+				resolve(typeof output === 'string' ? output : undefined),
+			)
+			worker.once('error', () => resolve(undefined))
+			worker.once('exit', () => resolve(undefined))
+		} catch {
+			resolve(undefined)
+		}
+	})
 }
 
 export interface ToolchainInput {
@@ -113,8 +130,9 @@ export interface ToolchainInput {
 	env: NodeJS.ProcessEnv
 	/** The person asked for the app's own Node whatever the machine has. */
 	alwaysBundledNode: boolean
-	/** Test seams. */
+	/** Test seam. */
 	isFile?: (path: string) => boolean
+	/** What `nodeVersion` said of the Node `nodeToAsk` names; without it that Node is not trusted. */
 	versionOf?: (path: string) => string | undefined
 }
 
@@ -127,11 +145,21 @@ export interface ToolchainPlan {
 	append: string[]
 }
 
+/** The machine's Node whose version the plan turns on, or undefined when it does not turn on one. */
+export function nodeToAsk(input: ToolchainInput): string | undefined {
+	if (!input.layout || input.alwaysBundledNode || input.platform === 'darwin') return undefined
+	const path = input.env[pathKey(input.env, input.platform)]
+	return findOnPath(
+		input.platform === 'win32' ? ['node.exe'] : ['node'],
+		path,
+		input.isFile ?? regularFile,
+	)
+}
+
 /** Which tools the engine runs on, and where they go on its PATH. Reads the file system; changes nothing. */
 export function planToolchain(input: ToolchainInput): ToolchainPlan {
 	const win = input.platform === 'win32'
 	const isFile = input.isFile ?? regularFile
-	const versionOf = input.versionOf ?? runNodeVersion
 	const path = input.env[pathKey(input.env, input.platform)]
 	const plan: ToolchainPlan = { node: 'system', git: 'system', prepend: [], append: [] }
 	if (!input.layout) {
@@ -142,7 +170,7 @@ export function planToolchain(input: ToolchainInput): ToolchainPlan {
 	// On a Mac the agent's commands run the Node the person's own terminal runs, whichever version.
 	const usable =
 		systemNode !== undefined &&
-		(input.platform === 'darwin' || nodeIsNewEnough(versionOf(systemNode) ?? ''))
+		(input.platform === 'darwin' || nodeIsNewEnough(input.versionOf?.(systemNode) ?? ''))
 	if (input.alwaysBundledNode || !usable) {
 		plan.node = 'bundled'
 		plan.prepend.push(input.layout.bin)
@@ -180,7 +208,9 @@ export function applyToolchain(
 
 export interface ToolchainHandle {
 	/** The environment to start the engine, or a tool of it, with. Plans again at each call, so a changed setting applies at the next start. */
-	env(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv
+	env(base: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv>
+	/** Asks now what `env` will need, so that an engine started soon after does not wait for it. */
+	prepare(base: NodeJS.ProcessEnv): void
 	/** The last plan, for diagnostics. */
 	lastPlan(): ToolchainPlan | undefined
 }
@@ -193,23 +223,35 @@ export function createToolchain(options: {
 	alwaysBundledNode: () => boolean
 	exists?: (path: string) => boolean
 	plan?: (input: ToolchainInput) => ToolchainPlan
+	isFile?: (path: string) => boolean
+	nodeVersion?: (path: string) => Promise<string | undefined>
 }): ToolchainHandle {
 	const exists = options.exists ?? existsSync
 	const layout =
 		options.isPackaged && options.resourcesPath ? toolchainLayout(options.resourcesPath) : undefined
 	const present = layout && exists(layout.bin) ? layout : undefined
 	let last: ToolchainPlan | undefined
+	const ask = options.nodeVersion ?? nodeVersion
+	const inputFor = (env: NodeJS.ProcessEnv): ToolchainInput => ({
+		platform: options.platform,
+		layout: present,
+		env,
+		// Only asked when the app carries a toolchain: an unpacked app never reads the setting.
+		alwaysBundledNode: present ? options.alwaysBundledNode() : false,
+		...(options.isFile ? { isFile: options.isFile } : {}),
+	})
 	return {
-		env(base) {
-			const plan = (options.plan ?? planToolchain)({
-				platform: options.platform,
-				layout: present,
-				env: base,
-				// Only asked when the app carries a toolchain: an unpacked app never reads the setting.
-				alwaysBundledNode: present ? options.alwaysBundledNode() : false,
-			})
+		async env(base) {
+			const input = inputFor(base)
+			const node = nodeToAsk(input)
+			const version = node === undefined ? undefined : await ask(node)
+			const plan = (options.plan ?? planToolchain)({ ...input, versionOf: () => version })
 			last = plan
 			return applyToolchain(base, plan, present, options.platform)
+		},
+		prepare(base) {
+			const node = nodeToAsk(inputFor(base))
+			if (node !== undefined) void ask(node)
 		},
 		lastPlan: () => last,
 	}

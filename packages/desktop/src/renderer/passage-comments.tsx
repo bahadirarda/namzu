@@ -9,6 +9,7 @@ import {
 	readReferenceDraft,
 	referenceKey,
 } from './line-reference.js'
+import { movedField } from './moved-field.js'
 import { type PassagePlace, passageRange } from './passage-range.js'
 import { isMaterialPaste } from './paste-ranges.js'
 import { Button } from './ui/button.js'
@@ -41,6 +42,8 @@ export interface PassageComments {
 	save: () => void
 	cancel: () => void
 	remove: (reference: LineReference) => void
+	/** The words of one box went to another: a comment being written there goes along. */
+	move: (from: string, to: string) => void
 }
 
 export function usePassageComments({
@@ -187,6 +190,12 @@ export function usePassageComments({
 			if (keep()) close()
 		},
 		cancel: close,
+		move: (from, to) => {
+			if (!typed.current.has(from)) return
+			typed.current = movedField(typed.current, from, to)
+			opened.current = movedField(opened.current, from, to)
+			setFields((all) => movedField(all, from, to))
+		},
 		remove: (reference) => {
 			const key = referenceKey(reference)
 			const removed = write((before) => {

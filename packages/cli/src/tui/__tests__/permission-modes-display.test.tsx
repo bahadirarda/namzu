@@ -7,9 +7,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { PermissionMode } from '../../permissions/mode.js'
-import { permissionPicker } from '../App.js'
 import { BrandHeader } from '../BrandHeader.js'
 import { StatusBar, modeGlyph } from '../StatusBar.js'
+import { permissionPicker } from '../app-pickers.js'
 import { theme } from '../theme.js'
 import { type Screen, renderToScreen } from './support/screen.js'
 

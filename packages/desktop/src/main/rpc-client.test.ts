@@ -495,6 +495,10 @@ it('offers host terminals only when the host answers every terminal method', asy
 	})
 	await ordered.start()
 	expect(ordered.supportsOrderedTerminalOutput()).toBe(true)
+	expect(ordered.supportsTerminalConsoleClose()).toBe(false)
+	const closing = client({ ...process.env, FIXTURE_TERMINALS: '1', FIXTURE_CLOSE_CONSOLE: '1' })
+	await closing.start()
+	expect(closing.supportsTerminalConsoleClose()).toBe(true)
 })
 
 describe('what the host is told about the app', () => {
@@ -634,6 +638,24 @@ describe('starting through a launcher that chooses the engine', () => {
 		await runtime.start()
 		const env = vi.mocked(spawn).mock.calls.at(-1)?.[2]?.env
 		expect(env?.FROM_TRANSFORM).toBe('1')
+	})
+
+	it('starts no engine when it is closed while its environment is being made', async () => {
+		let made = (_env: NodeJS.ProcessEnv) => {}
+		const runtime = new RuntimeClient(process.cwd(), {
+			...good,
+			transformEnv: () =>
+				new Promise((resolve) => {
+					made = resolve
+				}),
+		})
+		clients.push(runtime)
+		const before = vi.mocked(spawn).mock.calls.length
+		const started = runtime.start()
+		await runtime.close()
+		made(process.env)
+		await expect(started).rejects.toThrow()
+		expect(vi.mocked(spawn).mock.calls.length).toBe(before)
 	})
 
 	it('starts no engine before the command is ready, and none at all once closed', async () => {

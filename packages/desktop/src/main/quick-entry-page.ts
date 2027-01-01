@@ -42,7 +42,15 @@ const SCRIPT = `
 const LIMIT=${QUICK_ENTRY_MAX_LENGTH},FILE_LIMIT=${MAX_FILE_BYTES}
 const line=document.getElementById('line'),list=document.getElementById('files')
 const problem=document.getElementById('problem'),where=document.getElementById('where')
-let files=[],destination,current,sending=false,generation=0
+let files=[],destination,current,sending,generation=0
+// An Enter that waits for a file is for what it was pressed on: a change here ends it, and the box
+// says so until Enter is pressed again or nothing is left, as the message box does.
+const NOT_SENT='Not sent: this changed while a file was still being read. Press Enter to send it.'
+let unsent=false
+const touched=()=>{
+ if(sending&&sending.handed)sending.changed=true
+ else if(sending){sending=undefined;unsent=true;say(NOT_SENT)}
+}
 const offers=document.getElementById('offers'),front=document.getElementById('front'),shot=document.getElementById('shot')
 const permission=document.getElementById('permission')
 let taking=false
@@ -61,6 +69,8 @@ const edited=(type)=>{
 const say=(text)=>{problem.textContent=text||'';problem.hidden=!text}
 const grow=()=>{line.style.height='auto';line.style.height=Math.min(line.scrollHeight,176)+'px'}
 const empty=()=>!line.value.trim()&&!files.length
+// What the box says once what it spoke of may be gone.
+const settle=()=>{if(empty())unsent=false;if(!files.some((file)=>file.problem))say(unsent?NOT_SENT:'')}
 window.holdsNothing=empty
 window.destinationId=()=>destination&&destination.id
 const showWhere=()=>{where.textContent=destination?destination.label:''}
@@ -76,11 +86,12 @@ const draw=()=>{
   name.textContent=file.name;name.title=file.problem||file.name
   if(file.problem)chip.className='failed'
   remove.type='button';remove.textContent='\\u00d7';remove.setAttribute('aria-label','Remove '+file.name)
-  remove.onclick=()=>{files=files.filter((other)=>other!==file);if(!files.some((other)=>other.problem))say('');draw();line.focus()}
+  remove.onclick=()=>{touched();files=files.filter((other)=>other!==file);settle();draw();line.focus()}
   chip.append(name,remove);list.append(chip)
  }
 }
 const add=(picked)=>{
+ touched()
  for(const source of picked){
   const file={name:source.name||'Pasted file'}
   // Where it lies, if it lies anywhere. Only main knows whether the conversation reaches that
@@ -109,7 +120,7 @@ const takeText=(event,text)=>{
  event.preventDefault()
  add([new File([text],'pasted-text.txt',{type:'text/plain'})])
 }
-const reset=()=>{generation++;files=[];line.value='';own=false;before='';pasted=[];sending=false;permission.hidden=true;say('');draw();grow();destination=current;showWhere()}
+const reset=()=>{generation++;files=[];line.value='';own=false;before='';pasted=[];sending=undefined;unsent=false;permission.hidden=true;say('');draw();grow();destination=current;showWhere()}
 // What can be pictured: an area or a screen, and the window in front where it has a name.
 let offered
 window.showCapture=(what)=>{
@@ -127,7 +138,7 @@ const take=async(kind,app)=>{
   if(at!==generation)return
   if(answer.permission){permission.hidden=false;return}
   if(answer.problem){say(answer.problem);return}
-  if(answer.bytes){files.push({name:answer.name,bytes:answer.bytes});draw()}
+  if(answer.bytes){touched();files.push({name:answer.name,bytes:answer.bytes});draw()}
  }catch{say('The screenshot couldn\u2019t be taken.')}
  finally{taking=false;line.focus()}
 }
@@ -137,33 +148,42 @@ document.getElementById('allow').onclick=()=>{permission.hidden=true;window.quic
 document.getElementById('later').onclick=()=>{permission.hidden=true;line.focus()}
 const submit=async()=>{
  if(sending||taking||empty())return
- sending=true
- const at=generation
+ const mine=sending={}
+ unsent=false;settle()
+ const words=line.value,brought=[...files],command=own,ranges=[...pasted],to=destination
  try{
-  await Promise.all(files.map((file)=>file.ready))
-  if(at!==generation)return
-  const failed=files.find((file)=>file.problem)
+  await Promise.all(brought.map((file)=>file.ready))
+  // Changed since: it goes with the next Enter.
+  if(sending!==mine)return
+  const failed=brought.find((file)=>file.problem)
   if(failed){say(failed.problem);return}
-  const entry={text:line.value,files:files.map((file)=>{
+  const entry={text:words,files:brought.map((file)=>{
    const brought={name:file.name,bytes:file.bytes||new Uint8Array()}
    if(file.path){brought.path=file.path;if(file.large)brought.large=true;if(file.unreadable)brought.unreadable=true}
    return brought
   })}
-  if(own)entry.typedCommand=true
-  if(pasted.length)entry.pasted=pasted
-  if(destination&&destination.id!==undefined)entry.projectId=destination.id
+  if(command)entry.typedCommand=true
+  if(ranges.length)entry.pasted=ranges
+  if(to&&to.id!==undefined)entry.projectId=to.id
+  mine.handed=true
   const answer=await window.quickEntry.submit(entry)
-  if(at!==generation)return
+  if(sending!==mine)return
   if(answer&&answer.problem){
    if(answer.destination){destination=current=answer.destination;showWhere()}
    say(answer.problem);return
   }
-  reset()
+  // What was sent leaves the box. What came in on its way is not thrown away with it.
+  if(mine.changed){
+   files=files.filter((file)=>!brought.includes(file));pasted=pasted.slice(ranges.length)
+   if(line.value.startsWith(words)){line.value=line.value.slice(words.length).trimStart();own=false;before=line.value}
+   draw();grow()
+  }
+  if(!mine.changed||empty())reset()
  }catch{say('This couldn\\u2019t be sent. Your words are kept. Try again.')}
- finally{if(at===generation)sending=false}
+ finally{if(sending===mine)sending=undefined}
 }
 line.addEventListener('beforeinput',()=>{from=line.selectionStart})
-line.addEventListener('input',(event)=>{edited(event.inputType||'');if(!files.some((file)=>file.problem))say('');grow()})
+line.addEventListener('input',(event)=>{touched();edited(event.inputType||'');settle();grow()})
 line.addEventListener('paste',(event)=>{
  const brought=Array.from(event.clipboardData.files)
  const text=event.clipboardData.getData('text/plain').replace(/\\r\\n?/g,'\\n')
@@ -182,7 +202,7 @@ addEventListener('drop',(event)=>{
 })
 addEventListener('keydown',(event)=>{
  if(event.key==='Escape'&&!event.isComposing){event.preventDefault();reset();window.quickEntry.cancel();return}
- if(event.key==='Enter'&&!event.isComposing&&!event.shiftKey&&event.target===line){event.preventDefault();submit()}
+ if(event.key==='Enter'&&!event.isComposing&&!event.shiftKey&&event.target===line){event.preventDefault();if(!event.repeat)submit()}
 })
 line.focus()
 `

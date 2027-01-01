@@ -77,8 +77,26 @@ async function resize(w, width, zoom) {
 		[width, zoom],
 	);
 	await expect
-		.poll(() => w.page.evaluate(() => Math.round(window.outerWidth)), { timeout: T })
-		.toBeGreaterThan(0);
+		.poll(() => w.page.evaluate((factor) => window.innerWidth * factor, zoom).then((now) => Math.abs(now - width)), { timeout: T })
+		.toBeLessThan(20);
+	// The sidebar and the row under the box follow the window some frames later. A button pressed
+	// while they move is no longer under the pointer when it is let go.
+	await w.page.evaluate(async () => {
+		const drawn = () =>
+			JSON.stringify(
+				[...document.querySelectorAll(".composer-row-inner button")].map((button) => {
+					const { x, y, width } = button.getBoundingClientRect();
+					return [x, y, width];
+				}),
+			);
+		let last = drawn();
+		for (let same = 0; same < 20; ) {
+			await new Promise((done) => requestAnimationFrame(() => done()));
+			const now = drawn();
+			same = now === last ? same + 1 : 0;
+			last = now;
+		}
+	});
 }
 
 /** Boxes of the popup's header parts and, on the More step, its engine row, in CSS pixels. */

@@ -11,6 +11,18 @@ export interface FoundFiles {
 	outsideFolders: string[]
 }
 
+/** What the person is told of folders that were not attached, in a project or outside one. */
+export function outsideText(folders: readonly string[], inProject: boolean): string {
+	const place = inProject ? 'project' : 'conversation'
+	const said =
+		folders.length === 1
+			? `“${folders[0]}” is a folder outside this ${place}, so it wasn’t attached.`
+			: `${folders.length} folders outside this ${place} weren’t attached.`
+	return inProject
+		? `${said} Add it to the project to let Namzu read it.`
+		: `${said} Drop the files you need instead.`
+}
+
 /**
  * Each pane keeps its own copy of a draft's files. A change made through one pane is read again by
  * the others, so the pane that shows the draft never sends an old list.

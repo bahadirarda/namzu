@@ -19,6 +19,10 @@ const OPEN_OVER =
 	'[role="dialog"]:not(.toast-root, [data-closed]), [role="alertdialog"]:not([data-closed]), ' +
 	'[role="menu"]:not([data-closed]), [role="listbox"][data-open], [data-open] [role="listbox"]'
 
+/** Whether `place` is in a dialog or a menu that is open. */
+export const insideOpenOver = (place: Pick<Element, 'closest'>): boolean =>
+	place.closest(OPEN_OVER) !== null
+
 /** Whether a dialog or a menu stands open over the page, so the person is in it. */
 export function somethingOpenOver(doc: Pick<Document, 'querySelectorAll'> = document): boolean {
 	return [...doc.querySelectorAll(OPEN_OVER)].some((element) => element.getClientRects().length > 0)

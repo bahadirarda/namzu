@@ -107,14 +107,21 @@ describe('small shared wording', () => {
 
 describe('failure rows', () => {
 	it('every explainFailure row goes through the shared error level', async () => {
-		const { readFileSync } = await import('node:fs')
-		const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+		const { readdirSync, readFileSync } = await import('node:fs')
+		// The App is `App.tsx` and the `app-*.ts` files beside it.
+		const files = readdirSync(new URL('.', import.meta.url)).filter((name) =>
+			/^(?:App|app-[a-z-]+)\.tsx?$/.test(name),
+		)
+		expect(files).toContain('App.tsx')
 		// The startup failures keep their own stop glyph, so they are the only
 		// ones allowed to stay on the bare call.
-		const bare = [...source.matchAll(/pushMessage\(\s*'system',\s*explainFailure\(/g)].filter(
-			(m) => !source.slice(m.index, m.index + 700).includes('STARTUP_STOP_GLYPH'),
-		)
-		expect(bare).toHaveLength(0)
+		const bare = files.flatMap((name) => {
+			const source = readFileSync(new URL(name, import.meta.url), 'utf8')
+			return [...source.matchAll(/pushMessage\(\s*'system',\s*explainFailure\(/g)]
+				.filter((m) => !source.slice(m.index, m.index + 700).includes('STARTUP_STOP_GLYPH'))
+				.map(() => name)
+		})
+		expect(bare).toEqual([])
 	})
 
 	it('gives a system row with no glyph the notice style in the one pushMessage', async () => {

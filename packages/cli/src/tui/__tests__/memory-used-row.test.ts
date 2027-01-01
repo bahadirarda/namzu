@@ -12,9 +12,9 @@ import {
 } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
-import { projectConversation } from '../App.js'
 import { builtinToolPresenter, toAgentEvent } from '../agent.js'
 import { type UsedMemory, memoryUsedRow, mergeUsedMemories } from '../memory-used-row.js'
+import { projectConversation } from '../project-conversation.js'
 import { trailFromRecords } from '../restored-rows.js'
 
 const NOW = Date.UTC(2026, 10, 8, 12)

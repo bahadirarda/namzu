@@ -124,6 +124,7 @@
       "namzu/terminal/close"
     ],
     "terminalOrderedOutput": ["namzu/terminal/ordered-output"],
+    "terminalCloseConsole": ["namzu/terminal/close-console"],
     "providerSetup": [
       "namzu/providers/connections",
       "namzu/providers/save_key",

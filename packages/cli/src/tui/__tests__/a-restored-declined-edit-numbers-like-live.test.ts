@@ -18,8 +18,8 @@ import {
 } from '@namzu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { projectConversation } from '../App.js'
 import { builtinToolPresenter, toAgentEvent } from '../agent.js'
+import { projectConversation } from '../project-conversation.js'
 import { trailFromRecords } from '../restored-rows.js'
 import { toolEndRows } from '../tool-end-rows.js'
 import type { TranscriptMessage } from '../types.js'

@@ -13,7 +13,7 @@ import {
 } from '../../integrations/subagents/activity.js'
 import { type WorkflowRunView, initialRunView } from '../../integrations/workflows/view.js'
 import { AgentView, agentViewUsageLine, maxAgentViewTailOffset } from '../AgentExplorer.js'
-import { workflowRunOption } from '../App.js'
+import { workflowRunOption } from '../app-pickers.js'
 import { type Screen, renderToScreen } from './support/screen.js'
 
 function agentWith(usage: Partial<SubagentActivity>): SubagentActivity {

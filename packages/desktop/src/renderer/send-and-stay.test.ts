@@ -8,6 +8,7 @@ import {
 	filesToMove,
 	goesByItself,
 	pressAfterRead,
+	pressGoneOver,
 	pressOnceMade,
 	readStillOut,
 	readsAsCommand,
@@ -172,6 +173,33 @@ describe('goesByItself', () => {
 	it('takes files that are read or added for no change', () => {
 		expect(goesByItself(atEnter, { ...now, files: undefined })).toBe(true)
 		expect(goesByItself({ owner: 'one', words: 'send me' }, now)).toBe(true)
+	})
+})
+
+describe('pressGoneOver', () => {
+	const pressed = { owner: 'project:a', words: 'written here', files: '', edits: 3 }
+	const now = { owner: 'chat', words: 'written here', edits: 0 }
+
+	it('waits in the box that has the words now, as it was pressed', () => {
+		const press = pressGoneOver(pressed, { delivery: 'queue', stay: true }, now)
+		expect(press).toEqual({ ...now, delivery: 'queue', stay: true, reading: true })
+		expect(press && goesByItself(press, { ...now, files: 'named-anew', marked: false })).toBe(true)
+	})
+
+	it('goes along for files alone, and not for an empty box', () => {
+		const empty = { ...now, words: '' }
+		const how = { delivery: 'current' } as const
+		expect(pressGoneOver({ ...pressed, words: '', files: 'one' }, how, empty)).toMatchObject({
+			owner: 'chat',
+			words: '',
+		})
+		expect(pressGoneOver({ ...pressed, words: '' }, how, empty)).toBeUndefined()
+	})
+
+	it('is nothing where the box stayed, or holds other words', () => {
+		const how = { delivery: 'current' } as const
+		expect(pressGoneOver(pressed, how, pressed)).toBeUndefined()
+		expect(pressGoneOver(pressed, how, { ...now, words: 'kept written here' })).toBeUndefined()
 	})
 })
 

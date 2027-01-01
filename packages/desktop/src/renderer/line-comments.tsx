@@ -8,6 +8,7 @@ import {
 	readReferenceDraft,
 	referenceKey,
 } from './line-reference.js'
+import { movedField } from './moved-field.js'
 import { isMaterialPaste } from './paste-ranges.js'
 import { Button } from './ui/button.js'
 import { useUnsavedWork } from './unsaved-work.js'
@@ -28,6 +29,8 @@ export interface LineComments {
 	save: () => void
 	cancel: () => void
 	remove: (reference: LineReference) => void
+	/** The words of one box went to another: a comment being written there goes along. */
+	move: (from: string, to: string) => void
 	/** Opens the file a comment sits on, at its lines and on its comparison. */
 	open: (reference: LineReference) => void
 }
@@ -116,6 +119,11 @@ export function useLineComments({
 			if (keep()) close()
 		},
 		cancel: close,
+		move: (from, to) => {
+			if (!typed.current.has(from)) return
+			typed.current = movedField(typed.current, from, to)
+			setFields((all) => movedField(all, from, to))
+		},
 		remove: (reference) => {
 			const key = referenceKey(reference)
 			write((before) => {

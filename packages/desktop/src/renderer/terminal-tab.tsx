@@ -35,6 +35,7 @@ export function TerminalStripTab({
 	groupId,
 	active,
 	busy,
+	locked,
 	onClose,
 	onDetach,
 	onSplit,
@@ -46,6 +47,8 @@ export function TerminalStripTab({
 	groupId: string
 	active: boolean
 	busy: boolean
+	/** The tab can be picked and nothing else. */
+	locked: boolean
 	onClose: (tab: TerminalTabView) => void
 	onDetach: (tab: TerminalTabView, bounds?: WorkspaceWindowBounds) => void
 	onSplit?: (tab: TerminalTabView, position: 'right' | 'bottom') => void
@@ -68,7 +71,7 @@ export function TerminalStripTab({
 			data-tab-id={tab.id}
 			data-kind={tab.kind}
 			data-ended={ended || undefined}
-			draggable={!busy}
+			draggable={!locked}
 			onPointerDownCapture={(event) => {
 				if (
 					event.button === 1 &&
@@ -85,7 +88,7 @@ export function TerminalStripTab({
 				)
 			}}
 			onDragStart={(event) => {
-				if (busy || !drag.current.allowed) {
+				if (locked || !drag.current.allowed) {
 					event.preventDefault()
 					return
 				}
@@ -106,7 +109,7 @@ export function TerminalStripTab({
 				stopEscape.current?.()
 				stopEscape.current = undefined
 				if (
-					busy ||
+					locked ||
 					!workspaceDragEndsOutsideWindow({
 						x: event.screenX,
 						y: event.screenY,
@@ -133,7 +136,7 @@ export function TerminalStripTab({
 				value={tab.id}
 				disabled={busy}
 				onAuxClick={(event) => {
-					if (event.button !== 1 || busy) return
+					if (event.button !== 1 || locked) return
 					event.preventDefault()
 					event.stopPropagation()
 					onClose(tab)
@@ -161,7 +164,7 @@ export function TerminalStripTab({
 								size="icon-xs"
 								className="conversation-tab-more"
 								aria-label={`Actions for ${tab.title}`}
-								disabled={busy}
+								disabled={locked}
 							/>
 						}
 					>
@@ -182,7 +185,7 @@ export function TerminalStripTab({
 									<>
 										<Menu.Item
 											className="conversation-actions-item"
-											disabled={busy || !!newReason}
+											disabled={locked || !!newReason}
 											title={newReason}
 											onClick={() => onNew('terminal-right')}
 										>
@@ -191,7 +194,7 @@ export function TerminalStripTab({
 										</Menu.Item>
 										<Menu.Item
 											className="conversation-actions-item"
-											disabled={busy || !!newReason}
+											disabled={locked || !!newReason}
 											title={newReason}
 											onClick={() => onNew('terminal-below')}
 										>
@@ -204,7 +207,7 @@ export function TerminalStripTab({
 								{onSplit && (
 									<Menu.Item
 										className="conversation-actions-item"
-										disabled={busy}
+										disabled={locked}
 										onClick={() => onSplit(tab, 'right')}
 									>
 										<SplitRightIcon aria-hidden="true" />
@@ -214,7 +217,7 @@ export function TerminalStripTab({
 								{onSplit && (
 									<Menu.Item
 										className="conversation-actions-item"
-										disabled={busy}
+										disabled={locked}
 										onClick={() => onSplit(tab, 'bottom')}
 									>
 										<SplitSquareVertical aria-hidden="true" />
@@ -223,7 +226,7 @@ export function TerminalStripTab({
 								)}
 								<Menu.Item
 									className="conversation-actions-item"
-									disabled={busy}
+									disabled={locked}
 									onClick={() => onDetach(tab)}
 								>
 									<AppWindowIcon aria-hidden="true" />
@@ -233,7 +236,7 @@ export function TerminalStripTab({
 								<Menu.Item
 									className="conversation-actions-item"
 									data-destructive
-									disabled={busy}
+									disabled={locked}
 									onClick={() => onClose(tab)}
 								>
 									<XIcon aria-hidden="true" />
@@ -246,7 +249,7 @@ export function TerminalStripTab({
 				<Button
 					variant="ghost-muted"
 					size="icon-xs"
-					disabled={busy}
+					disabled={locked}
 					aria-label={`Close tab ${tab.title}`}
 					onClick={() => onClose(tab)}
 				>

@@ -1,10 +1,14 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
 	applyToolchain,
 	createToolchain,
 	findOnPath,
 	nodeIsNewEnough,
+	nodeToAsk,
+	nodeVersion,
 	parseNodeVersion,
 	pathKey,
 	planToolchain,
@@ -144,7 +148,7 @@ describe('applyToolchain', () => {
 })
 
 describe('createToolchain', () => {
-	it('plans at each start, so a changed setting applies at the next one', () => {
+	it('plans at each start, so a changed setting applies at the next one', async () => {
 		let always = false
 		const toolchain = createToolchain({
 			platform: 'linux',
@@ -159,13 +163,13 @@ describe('createToolchain', () => {
 				append: [],
 			}),
 		})
-		expect(toolchain.env({ PATH: '/x' }).NAMZU_TOOLCHAIN_NODE).toBe('system')
+		expect((await toolchain.env({ PATH: '/x' })).NAMZU_TOOLCHAIN_NODE).toBe('system')
 		always = true
-		expect(toolchain.env({ PATH: '/x' }).NAMZU_TOOLCHAIN_NODE).toBe('bundled')
+		expect((await toolchain.env({ PATH: '/x' })).NAMZU_TOOLCHAIN_NODE).toBe('bundled')
 		expect(toolchain.lastPlan()?.node).toBe('bundled')
 	})
 
-	it('does not read the setting when the app carries no toolchain', () => {
+	it('does not read the setting when the app carries no toolchain', async () => {
 		// The app builds its commands while its module loads, before the settings store exists: the read
 		// then throws (a temporal dead zone) and the main process dies before any window opens.
 		const refuse = () => {
@@ -181,11 +185,12 @@ describe('createToolchain', () => {
 				alwaysBundledNode: refuse,
 				...options,
 			})
-			expect(() => toolchain.env({ PATH: '/x' })).not.toThrow()
+			expect(() => toolchain.prepare({ PATH: '/x' })).not.toThrow()
+			await expect(toolchain.env({ PATH: '/x' })).resolves.toBeDefined()
 		}
 	})
 
-	it('is inert for an unpackaged app or a build without the folder', () => {
+	it('is inert for an unpackaged app or a build without the folder', async () => {
 		for (const options of [
 			{ isPackaged: false, exists: () => true },
 			{ isPackaged: true, exists: () => false },
@@ -197,7 +202,71 @@ describe('createToolchain', () => {
 				...options,
 			})
 			const env = { PATH: '/x' }
-			expect(toolchain.env(env)).toEqual(env)
+			expect(await toolchain.env(env)).toEqual(env)
 		}
+	})
+
+	it('asks the version without holding the caller, and plans once the answer is there', async () => {
+		let answer: (version: string) => void = () => undefined
+		const nodeVersion = vi.fn(
+			() =>
+				new Promise<string>((resolve) => {
+					answer = resolve
+				}),
+		)
+		const toolchain = createToolchain({
+			platform: 'linux',
+			resourcesPath: '/app/resources',
+			isPackaged: true,
+			alwaysBundledNode: () => false,
+			exists: () => true,
+			isFile: files(join('/n', 'node')),
+			nodeVersion,
+		})
+		toolchain.prepare({ PATH: '/n' })
+		expect(nodeVersion).toHaveBeenCalledExactlyOnceWith(join('/n', 'node'))
+		const env = toolchain.env({ PATH: '/n' })
+		expect(toolchain.lastPlan()).toBeUndefined()
+		answer('v22.14.0')
+		expect((await env).NAMZU_TOOLCHAIN_NODE).toBe('system')
+	})
+})
+
+describe('nodeToAsk', () => {
+	const input = {
+		platform: 'win32' as const,
+		layout,
+		alwaysBundledNode: false,
+		env: { Path: '/n' },
+		isFile: files(join('/n', 'node.exe'), join('/n', 'node')),
+	}
+
+	it('names the machine Node only where the plan turns on its version', () => {
+		expect(nodeToAsk(input)).toBe(join('/n', 'node.exe'))
+		expect(nodeToAsk({ ...input, env: {} })).toBeUndefined()
+		expect(nodeToAsk({ ...input, alwaysBundledNode: true })).toBeUndefined()
+		expect(nodeToAsk({ ...input, layout: undefined })).toBeUndefined()
+		expect(nodeToAsk({ ...input, platform: 'darwin', env: { PATH: '/n' } })).toBeUndefined()
+	})
+})
+
+describe('nodeVersion', () => {
+	it('answers what the program prints, asking it once', async () => {
+		const asked = nodeVersion(process.execPath)
+		expect(nodeVersion(process.execPath)).toBe(asked)
+		expect((await asked)?.trim()).toBe(process.version)
+	})
+
+	it('answers nothing for a program that is not there', async () => {
+		expect(await nodeVersion(join(tmpdir(), 'namzu-no-such-node'))).toBeUndefined()
+	})
+
+	it.skipIf(process.platform === 'win32')('answers nothing for one that fails', async () => {
+		const folder = mkdtempSync(join(tmpdir(), 'namzu-node-version-'))
+		const program = join(folder, 'node')
+		writeFileSync(program, '#!/bin/sh\necho v22.14.0\nexit 3\n')
+		chmodSync(program, 0o755)
+		expect(await nodeVersion(program)).toBeUndefined()
+		rmSync(folder, { recursive: true })
 	})
 })

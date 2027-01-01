@@ -10,10 +10,10 @@ import { type UserMessage, createUserMessage, newPasteNonce } from '@namzu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { displayTitleFor, titleFromMessages } from '../../integrations/sessions/display-title.js'
-import { projectConversation } from '../App.js'
 import { Transcript } from '../Transcript.js'
 import { editablePrompts } from '../edit-prompts.js'
 import { chipPastedRanges, pasteChip, unchipPastedRanges } from '../paste-chips.js'
+import { projectConversation } from '../project-conversation.js'
 import { type Screen, renderToScreen } from './support/screen.js'
 
 const typed = 'what is wrong here? '

@@ -199,7 +199,8 @@ vi.mock('../agent.js', async (importOriginal) => {
 	}
 })
 
-const { App, projectConversation } = await import('../App.js')
+const { App } = await import('../App.js')
+const { projectConversation } = await import('../project-conversation.js')
 const tick = (ms = 35) => new Promise((resolve) => setTimeout(resolve, ms))
 const mounted: { unmount: () => void }[] = []
 

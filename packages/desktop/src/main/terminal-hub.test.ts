@@ -103,8 +103,8 @@ class FakeClient extends EventEmitter {
 	resize = async (id: string, viewer: string, cols: number, rows: number) => {
 		this.calls.push(`resize:${id}:${viewer}:${cols}x${rows}`)
 	}
-	close = async (id: string) => {
-		this.calls.push(`close:${id}`)
+	close = async (id: string, options?: { console?: boolean }) => {
+		this.calls.push(`close:${id}${options?.console ? ':console' : ''}`)
 	}
 	nextOffset = (id: string) => this.offsets.get(id)
 	disposed = false
@@ -118,6 +118,8 @@ class FakeConnection extends EventEmitter implements HubConnection {
 	supportsTerminals = () => this.terminals
 	orderedOutput = true
 	supportsOrderedTerminalOutput = () => this.orderedOutput
+	consoleClose = true
+	supportsTerminalConsoleClose = () => this.consoleClose
 	request = async () => ({})
 }
 
@@ -614,6 +616,24 @@ describe('an ending', () => {
 		expect(t.saves.at(-1)).toEqual([])
 		await t.hub.close(TAB_A)
 		await expect(t.hub.attach(TAB_A, 'v', 'w1')).rejects.toThrow(/not open/)
+	})
+
+	it('asks for the console only for the person’s own close, of a host that can', async () => {
+		const person = setup()
+		await person.hub.open(shell)
+		await person.hub.close(TAB_A, { byPerson: true })
+		expect(person.client.calls).toContain(`close:${HOST_A}:console`)
+
+		const project = setup()
+		await project.hub.open(shell)
+		await project.hub.closeProject('p1')
+		expect(project.client.calls).toContain(`close:${HOST_A}`)
+
+		const older = setup()
+		older.connection.consoleClose = false
+		await older.hub.open(shell)
+		await older.hub.close(TAB_A, { byPerson: true })
+		expect(older.client.calls).toContain(`close:${HOST_A}`)
 	})
 
 	it('closes every terminal of a removed project', async () => {

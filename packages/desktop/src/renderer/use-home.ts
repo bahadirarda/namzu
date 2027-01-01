@@ -1,6 +1,7 @@
 /** What a new conversation needs from the pane: a greeting, the cursor, and its place made ready. */
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ProjectView } from '../shared/protocol.js'
+import { heldKeyboard } from './held-keyboard.js'
 import { homeGreeting } from './project-home.js'
 import { somethingOpenOver } from './type-to-write.js'
 
@@ -26,25 +27,32 @@ const ABOVE = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="list
 
 /**
  * Puts the cursor in the box when the app arrives somewhere by itself, as when a project that was
- * connecting is ready and its chat opens. A dialog or a menu opened meanwhile keeps it: what the
- * person is typing there must not go into the box behind. False: something is open over the page.
+ * connecting is ready and its chat opens. A dialog or a menu opened meanwhile keeps it, and so does
+ * what that gave it back to: what the person is typing there must not go into the box behind. False:
+ * something is open over the page.
  */
 export function focusArrivedBox(
 	field: Pick<HTMLTextAreaElement, 'focus'> | null,
-	doc?: Pick<Document, 'querySelectorAll'>,
+	doc: Pick<Document, 'querySelectorAll' | 'activeElement'> = document,
 ): boolean {
 	if (somethingOpenOver(doc)) return false
-	field?.focus()
+	if (!heldKeyboard.holds(doc.activeElement)) field?.focus()
 	return true
 }
 
-/** Whether the cursor is in another field than the box. One of a dialog that is closing is not. */
-function writingElsewhere(
+/**
+ * Whether the keyboard is somewhere else than in the box and stays there: in another field, but for
+ * one of a dialog that is closing, or where the person has taken it since.
+ */
+function keptElsewhere(
 	field: Pick<HTMLTextAreaElement, 'focus'> | null,
 	doc: Pick<Document, 'activeElement'>,
 ): boolean {
 	const held = doc.activeElement
-	return held !== field && Boolean(held?.matches(WRITING) && !held.closest('[data-closed]'))
+	if (held === field) return false
+	return (
+		heldKeyboard.holds(held) || Boolean(held?.matches(WRITING) && !held.closest('[data-closed]'))
+	)
 }
 
 /**
@@ -56,13 +64,14 @@ export function focusOwedBox(
 	doc: Pick<Document, 'querySelectorAll' | 'activeElement'> = document,
 ): boolean {
 	if (somethingOpenOver(doc)) return false
-	if (!writingElsewhere(field, doc)) field?.focus()
+	if (!keptElsewhere(field, doc)) field?.focus()
 	return true
 }
 
 /**
  * Puts the cursor in the box each time a new conversation comes to the pane, as soon as the box
- * can take it. It is never taken from a dialog, a menu, another field or an unfocused pane.
+ * can take it. It is never taken from a dialog, a menu, another field, an unfocused pane or what the
+ * person went to since.
  */
 export function useArrivalFocus(
 	arrival: string | undefined,
@@ -80,7 +89,7 @@ export function useArrivalFocus(
 		if (!pending.current || !field || field.disabled || !allowed()) return
 		if (document.querySelector(ABOVE)) return
 		pending.current = false
-		if (!writingElsewhere(field, document)) field.focus()
+		if (!keptElsewhere(field, document)) field.focus()
 	})
 }
 

@@ -26,13 +26,17 @@ function sources(dir: string): string[] {
 
 const IMPORTS_LEARNING = /from '[./]*(?:tui\/)?skills\/(?:learning|suggestion-ledger)\.js'/
 
+/** The App is `App.tsx` and the `app-*.ts` files beside it. */
+const OF_THE_APP = /^tui\/(?:App|app-[a-z-]+)\.tsx?$/
+
 describe('skill suggestions belong to the TUI alone', () => {
 	it('only the App imports the heuristic and its ledger', () => {
 		const importers = sources(SRC)
 			.filter((file) => IMPORTS_LEARNING.test(readFileSync(file, 'utf8')))
 			.map((file) => relative(SRC, file).replaceAll('\\', '/'))
 			.sort()
-		expect(importers).toEqual(['tui/App.tsx'])
+		expect(importers.length).toBeGreaterThan(0)
+		expect(importers.filter((file) => !OF_THE_APP.test(file))).toEqual([])
 	})
 
 	it('no headless, scheduled or delegated surface mentions it', () => {

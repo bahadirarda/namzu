@@ -49,6 +49,8 @@ export interface TypedAheadPorts {
 	moveCommand: (from: string, to: string, words: string, box: string) => void
 	/** What was pasted among those words is still known where they now stand in `box`. */
 	movePasted: (from: string, to: string, box: string) => void
+	/** A comment being written for one box goes on in the other. */
+	moveComments: (from: string, to: string) => void
 	/** The person's own edit reached this box, in the words that come `after` so many of its own. */
 	edited: (owner: string, box: string, edit: DraftEdit | undefined, after: number) => void
 	/** Whether this pane can still save that box's words. */
@@ -245,6 +247,7 @@ export class TypedAhead {
 				if (held.enter) entered(held.enter)
 			}
 			ports.markCommand(held.key, false)
+			ports.moveComments(held.key, owner)
 			ports.forget(held.key)
 		}
 		if (this.ports().read(owner) !== undefined) put()

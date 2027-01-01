@@ -277,6 +277,7 @@ import {
 	useEarlierMessages,
 } from './earlier-messages.js'
 import { NOTHING_EARLIER, inPlaceOf, threadOf, useEarlyConversation } from './early-conversation.js'
+import { EarlyKeys, placelessWords, useEarlyKeys } from './early-keys.js'
 import {
 	type EditingMessage,
 	EditingMessageContext,
@@ -346,6 +347,7 @@ import { closeGoneTab } from './gone-tab.js'
 import { pickAgentTab } from './handoff-card-model.js'
 import { type EngineSurface, type EngineSurfaceControl, engineLabel } from './harness-picker.js'
 import { HeldConnections } from './held-connections.js'
+import { heldKeyboard } from './held-keyboard.js'
 import { type HistoryPlace, boxWaitsForTab, historyPlace, paneAtHome } from './history-place.js'
 import {
 	HOME_PLACE_KEY,
@@ -397,9 +399,9 @@ import {
 	liveReference,
 	quoteReference,
 	readReferenceDraft,
-	referenceKey,
 	relativeToProject,
 	terminalReference,
+	withReference,
 } from './line-reference.js'
 import { LinkRoutedToasts } from './link-route.js'
 import { LocalSpeechReadAloud } from './local-speech-settings.js'
@@ -553,6 +555,7 @@ import {
 	toggleSessionWide,
 } from './pane-grid.js'
 import { usePaneMenuState } from './pane-menu-state.js'
+import { type NewFill, type OwedPlace, PaneWay } from './pane-way.js'
 import { PassageLayer, usePassageComments } from './passage-comments.js'
 import { passagePlace, passageRange } from './passage-range.js'
 import {
@@ -681,6 +684,7 @@ import {
 	filesToMove,
 	goesByItself,
 	pressAfterRead,
+	pressGoneOver,
 	pressOnceMade,
 	readStillOut,
 	runsSomething,
@@ -777,7 +781,7 @@ import { Transcript } from './transcript.js'
 import { joinedWork, undoneEdits } from './turn-changes.js'
 import { turnProgress } from './turn-progress.js'
 import { TurnRecovery, recoveryKey } from './turn-recovery.js'
-import { useTypeToWrite } from './type-to-write.js'
+import { somethingOpenOver, useTypeToWrite } from './type-to-write.js'
 import { TypedAhead, type TypedAheadPorts, type Way } from './typed-ahead.js'
 import { Button, InlineButton } from './ui/button.js'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty.js'
@@ -800,7 +804,7 @@ import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { useAppearancePrefs } from './use-appearance-prefs.js'
 import { useArchivedConversations } from './use-archived-conversations.js'
 import { useArchivedProjects } from './use-archived-projects.js'
-import { FilesRefused, type FoundFiles, useAttachments } from './use-attachments.js'
+import { FilesRefused, type FoundFiles, outsideText, useAttachments } from './use-attachments.js'
 import { useClock } from './use-clock.js'
 import { useComputerUseDecisionOffer } from './use-computer-use-decision-offer.js'
 import { useConversationSearch } from './use-conversation-search.js'
@@ -922,30 +926,6 @@ const READING_KEYS = [
 	'toggle-plan-mode',
 ] as const satisfies readonly CommandId[]
 type ReadingKey = (typeof READING_KEYS)[number]
-/** What a caller brings to a new conversation, see `newConversation`. */
-interface NewFill {
-	projectId?: string | null
-	seed?: string
-	staged?: { description?: string }
-}
-/**
- * What a pane is owed by a project that is still connecting, or waits for the person's say: its chat,
- * or its draft where projects have none. It is there on that way (`generation`) alone.
- */
-interface OwedPlace {
-	id: string
-	generation: number
-	/** The box whose words and files wait for that folder to take files. */
-	held?: string
-	/** Only that box moves: the pane shows the place's home, and its first message makes a conversation. */
-	home?: boolean
-	/** "New conversation" was pressed there: that is done then, instead of opening its chat. */
-	asNew?: { fill?: NewFill }
-	/** A terminal was chosen after it, and holds it back while it is in front. */
-	behind?: boolean
-	/** The project is there and this is being done. */
-	opening?: boolean
-}
 /** The conversation's actions that a "/" command names too. */
 const SLASH_ACTIONS: Readonly<Partial<Record<ConversationActionId, SlashId>>> = {
 	'side-chat': 'btw',
@@ -1447,6 +1427,9 @@ export function App({
 	/** The restore the pane starts with is over: a later read is of a conversation switched to. */
 	const [firstRestoreOver, setFirstRestoreOver] = useState(false)
 	if (!restoringTabs && !firstRestoreOver) setFirstRestoreOver(true)
+	/** The number of the way this pane is on, and what hangs on that way. */
+	const navigation = useRef(0)
+	const paneWay = useRef(new PaneWay(navigation))
 	/** The chat a new project is about to show, and the conversation last read to its end. */
 	const [arrivingChat, setArrivingChat] = useState('')
 	const [readConversation, setReadConversation] = useState('')
@@ -1481,31 +1464,31 @@ export function App({
 		setRestoringTabs(false)
 		setTabsRestored(true)
 	}, [])
+	/**
+	 * The draft a project (`id`) opened on before it was known whether it has a chat, and the way that
+	 * led there, until that is known or the person goes on. `tab` says that it had a tab here already.
+	 */
+	const [openedAhead, setOpenedAhead] = useState<{
+		id: string
+		draft: string
+		generation: number
+		tab: boolean
+	}>()
 	// What is typed after a project's name is pressed, until its chat has the box.
 	const [, setTypedAheadMoves] = useState(0)
 	const typedAheadPorts = useRef<TypedAheadPorts>(undefined as never)
 	const [typedAhead] = useState(() => new TypedAhead(() => typedAheadPorts.current))
-	// A conversation its project has not listed yet, opened once it is, see `openWhenListed`.
-	const waitingToOpen = useRef<{
-		view: ConversationView
-		collection: ConversationCollection
-		navigation: number
-		/** What is done where the conversation turns out not to be there; said on screen otherwise. */
-		gone?: () => void
-	} | null>(null)
+	/** And what is typed right after a press, until the box it leads to is drawn. */
+	const writeEarly = useRef((_words: string, _to: string | undefined) => {})
+	const [earlyKeys] = useState(
+		() => new EarlyKeys((words, to) => writeEarly.current(words, to), macPlatform),
+	)
 	// What was done to such rows, which holds whatever the person opens or does meanwhile.
 	const [rowActionsWaiting] = useState(() => new RowActionsWaiting())
 	const [waitingTick, setWaitingTick] = useState(0)
-	/** A Pal pressed before the Pals are read, or a scheduled run main is asked for. */
-	const awaitedPress = useRef<{ navigation: number; pal?: string } | null>(null)
 	const forgetDeferred = useCallback(() => {
-		if (!waitingToOpen.current && !awaitedPress.current) return
-		waitingToOpen.current = null
-		awaitedPress.current = null
-		setWaitingTick((value) => value + 1)
+		if (paneWay.current.forget()) setWaitingTick((value) => value + 1)
 	}, [])
-	/** The project whose own page the pane stood on when a way began: its chat was still owed. */
-	const stoodOn = useRef<OwedPlace>(undefined)
 	/** Ends the Enter that waits in the box in front, unless the way keeps that box. */
 	const leaveBox = useRef((_keeps: readonly (string | undefined)[]) => {})
 	/** What was asked of this pane's first conversation before it could be opened. */
@@ -1524,20 +1507,21 @@ export function App({
 	 */
 	const setOut = useCallback(
 		(way: Way & { keeps?: string | undefined } = {}): number => {
-			const owed = landedConnecting.current
-			if (owed?.generation === navigation.current && !owed.opening) stoodOn.current = owed
-			const generation = ++navigation.current
+			const generation = paneWay.current.begin()
 			leaveBox.current([way.to, way.keeps])
 			forgetDeferred()
 			askAhead.current.drop()
 			setRestoreOwed(false)
 			// The older way can no longer say that its load is over; this one says so of its own.
 			setLoading(false)
+			earlyKeys.end()
+			heldKeyboard.press(document.activeElement)
+			setOpenedAhead(undefined)
 			typedAhead.go(generation, way)
 			if (way.to === undefined) abandonTabRestore()
 			return generation
 		},
-		[abandonTabRestore, forgetDeferred, typedAhead],
+		[abandonTabRestore, forgetDeferred, typedAhead, earlyKeys],
 	)
 	/**
 	 * The one way back: that way ended without a place in this pane (it failed, was refused, or what
@@ -1547,10 +1531,7 @@ export function App({
 	const turnBack = useCallback((generation: number) => {
 		if (generation !== navigation.current) return
 		setRestoreAsked((asked) => asked + 1)
-		if (!activeSession.current && stoodOn.current?.id === activeProjectId.current) {
-			landedConnecting.current = { ...stoodOn.current, generation }
-			return
-		}
+		if (!activeSession.current && paneWay.current.back(generation, activeProjectId.current)) return
 		abandonedRestore.current = ''
 		missingActivation.current = null
 		activation.current = null
@@ -1579,8 +1560,6 @@ export function App({
 	// A pane that is not a tab (a landing or a draft) while an engine choice settles on it: tab
 	// restore must not take the pane away to open another tab or clear it.
 	const paneHold = useRef('')
-	// The untouched draft this window last opened for each project, so a project switch reuses it.
-	const projectDrafts = useRef(new Map<string, string>())
 	const harnessChoiceFailure = useRef<{
 		sessionId: string
 		message: string
@@ -1605,14 +1584,9 @@ export function App({
 	const [madeFromHome, setMadeFromHome] = useState('')
 	useEffect(() => setMadeFromHome((made) => (made === sessionId ? made : '')), [sessionId])
 	useEffect(() => {
-		if (!sessionId) return
-		setHeldTab(undefined)
-		stoodOn.current = undefined
+		if (sessionId) setHeldTab(undefined)
 	}, [sessionId])
-	// Once the pane has gone to another place, a later way back does not lead to that page any more.
-	useEffect(() => {
-		if (stoodOn.current?.id !== projectId) stoodOn.current = undefined
-	}, [projectId])
+	useEffect(() => paneWay.current.shows(projectId, sessionId), [projectId, sessionId])
 	/** The pane shows its home over its tabs, from the home-screen start or from Back. */
 	const homeOverTabs = paneAtHome({
 		launch: startAtHome,
@@ -1731,7 +1705,6 @@ export function App({
 			}
 		>(),
 	)
-	const navigation = useRef(0)
 	/** The draft a project row opened and the navigation that did it; New is not the screen then. */
 	const projectLanding = useRef<{ session: string; generation: number } | null>(null)
 	const snapshotRead = useRef<{
@@ -2255,8 +2228,13 @@ export function App({
 	const standIn = !project && !sessionId
 	/** The pane shows a new conversation with no tab selected. */
 	const atHome = !sessionId && !project?.palId
-	/** It stands where the app put it, so the box stays also while the place is not ready. */
-	const homeShown = atHome && (standIn || boxPlace.current === projectId)
+	/**
+	 * It stands where the app put it, so the box stays also while the place is not ready. While a project
+	 * connects it stands there however the person came: what is typed is for what the project opens.
+	 */
+	const homeShown = atHome && (standIn || boxPlace.current === projectId || stage === 'connecting')
+	/** The project's own page (it failed, or waits for access) is in front, and has no box. */
+	const pageWithoutBox = atHome && !homeShown && stage !== 'ready'
 	/** No engine of the place can answer for the box's models, so the background host does. */
 	const homeHosted =
 		homeShown &&
@@ -2309,7 +2287,7 @@ export function App({
 		}) === 'restore'
 	// The restored tab's own box, on screen while its conversation is read, see `useRestoreBox`. Once
 	// another conversation was pressed and waits for its project, what is typed is not for this one.
-	const pressedAhead = waitingToOpen.current?.view.id ?? ''
+	const pressedAhead = paneWay.current.waiting?.view.id ?? ''
 	const restoredBox = useRestoreBox({
 		held: restoreHold && (!pressedAhead || pressedAhead === group.activeTabId),
 		saved: savedViews.find((row) => row.id === group.activeTabId),
@@ -2627,7 +2605,7 @@ export function App({
 			if (opening.restored) notify(RUN_RESTORED)
 			updateProject(opening.project)
 			setRailSection(null)
-			await openConversation(opening.conversation)
+			await heldKeyboard.goOn(() => openConversation(opening.conversation))
 		} catch {
 			unopened()
 		}
@@ -4192,9 +4170,11 @@ export function App({
 	useLayoutEffect(() => typedAhead.drawn())
 	/** Where the box in front keeps those words; none while it writes its own. */
 	const aheadKey = typedAhead.shownIn(draftOwner)
-	const boxDraft = drafts[aheadKey ?? draftOwner] ?? ''
+	/** Whose words the box in front shows, which is not the conversation in front while one is opening. */
+	const boxOwner = aheadKey ?? draftOwner
+	const boxDraft = drafts[boxOwner] ?? ''
 	/** The same as of now; in the frame its words change hands, what it still draws. */
-	const wordsInBox = () => draftsRef.current[aheadKey ?? draftOwner] ?? (aheadKey ? boxDraft : '')
+	const wordsInBox = () => draftsRef.current[boxOwner] ?? (aheadKey ? boxDraft : '')
 	/** The conversation with the message on its way in it, for the transcript alone. */
 	const sentThread = useMemo(
 		() => withSent(thread, outgoing, draftOwner),
@@ -4346,48 +4326,41 @@ export function App({
 		reviews,
 		ask: findingsAsk,
 	})
+	/** Whether the box in front takes something put in it now; said where it does not. */
+	const boxTakes = () => {
+		const takes =
+			(aheadKey !== undefined || draftReadable) &&
+			!cliSurface &&
+			!sendingRef.current.has(boxOwner) &&
+			!editingQueue.current.has(boxOwner)
+		if (!takes) announce('The message box can’t take a change right now.')
+		return takes
+	}
+	const writeInBox = (next: (words: string) => string | undefined) => {
+		if (!boxTakes()) return false
+		const value = next(wordsInBox())
+		if (value === undefined) return false
+		changeBox(value)
+		return true
+	}
 	const lineComments = useLineComments({
-		owner: draftOwner,
+		owner: boxOwner,
 		draft: boxDraft,
-		// The same moments at which "Add to message" adds nothing.
-		write: (next) => {
-			if (
-				!draftReadable ||
-				cliSurface ||
-				sendingRef.current.has(draftOwner) ||
-				editingQueue.current.has(draftOwner)
-			) {
-				announce('The message box can’t take a change right now.')
-				return false
-			}
-			const value = next(wordsInBox())
-			if (value === undefined) return false
-			changeBox(value)
-			return true
-		},
+		write: writeInBox,
 		open: openReference,
 		refuse: announce,
 	})
 	const passageComments = usePassageComments({
-		owner: draftOwner,
+		owner: boxOwner,
 		draft: boxDraft,
-		write: (next) => {
-			if (
-				!draftReadable ||
-				cliSurface ||
-				sendingRef.current.has(draftOwner) ||
-				editingQueue.current.has(draftOwner)
-			) {
-				announce('The message box can’t take a change right now.')
-				return false
-			}
-			const value = next(wordsInBox())
-			if (value === undefined) return false
-			changeBox(value)
-			return true
-		},
+		write: writeInBox,
 		refuse: announce,
 	})
+	/** A comment half written for one box goes where that box's words go. */
+	const moveComments = (from: string, to: string) => {
+		lineComments.move(from, to)
+		passageComments.move(from, to)
+	}
 	// What a draft carries besides its words (files, message settings) is read once the project has
 	// connected; until then there is no engine to check it against.
 	const draftReadable = project
@@ -5599,7 +5572,7 @@ export function App({
 				setPalComputers((all) => omitRecords(all, new Set([event.palId])))
 				setPalScreens((all) => omitRecords(all, new Set([event.palId])))
 				if (ids.has(activeSession.current)) {
-					navigation.current++
+					paneWay.current.step()
 					snapshotRead.current = null
 					invalidateComputerInput()
 					setSessionId('')
@@ -5675,7 +5648,7 @@ export function App({
 				draftsRef.current = omitRecords(draftsRef.current, ids)
 				setRemovingProject((value) => (value?.id === event.projectId ? undefined : value))
 				if (ids.has(activeSession.current) || activeProjectId.current === event.projectId) {
-					navigation.current++
+					paneWay.current.step()
 					snapshotRead.current = null
 					invalidateComputerInput()
 					setSessionId('')
@@ -5715,9 +5688,9 @@ export function App({
 					snapshotRead.current?.sessionId === id ||
 					openFlights.current.get(id)?.generation === navigation.current
 				)
-					navigation.current++
+					paneWay.current.step()
 				if (activeSession.current === id) {
-					navigation.current++
+					paneWay.current.step()
 					snapshotRead.current = null
 					setSessionId('')
 					leaveForHome.current()
@@ -6386,8 +6359,6 @@ export function App({
 	const newConversationRef = useRef<
 		(fill?: NewFill, waited?: string) => Promise<string | undefined>
 	>(async () => undefined)
-	/** The way on which "New" is making its conversation. */
-	const makingNew = useRef(-1)
 	const showInPaneRef = useRef<(view: ConversationView) => void>(() => {})
 	/**
 	 * Whether a conversation's message box already holds words or files, or a message of it is on its
@@ -6426,16 +6397,16 @@ export function App({
 			// The empty new conversation is already on screen: only the cursor goes to it, and what an
 			// older press was opening does not take its place.
 			if (!fill && newOnScreen.current()) {
+				setOpenedAhead(undefined)
 				if (openingAnotherRef.current(sessionIdRef.current)) {
 					turnBack(setOut({ keeps: draftOwnerRef.current }))
 					// A project just added that is still owed its chat opens on this one instead.
-					const owed = landedConnecting.current
-					if (owed?.generation === navigation.current && !owed.home) owed.asNew ??= {}
+					paneWay.current.opensNew()
 				}
 				return undefined
 			}
 			// Pressed again while it is being made: that one comes.
-			if (!fill && makingNew.current === navigation.current) return undefined
+			if (!fill && paneWay.current.makingNew) return undefined
 			const named = waited ?? fill?.projectId
 			const front =
 				named === undefined && projectId
@@ -6445,8 +6416,12 @@ export function App({
 				await selectProjectRef.current(front.id, 'draft', undefined, { fill })
 				return undefined
 			}
-			const generation = setOut()
-			if (!fill) makingNew.current = generation
+			// Typed on the page of the project that is there now, it goes along with an Enter that waits.
+			const generation = setOut(waited && !fill ? { keeps: draftOwnerRef.current } : {})
+			if (!fill) {
+				paneWay.current.makes(generation)
+				earlyKeys.begin(generation, heldKeyboard.pressed)
+			}
 			setLoading(true)
 			let opened: string | undefined
 			try {
@@ -6473,7 +6448,7 @@ export function App({
 					const elsewhere = await heldElsewhere()
 					if (generation !== navigation.current) return
 					const candidate = draftCandidate(
-						projectDrafts.current.get(destination.id),
+						paneWay.current.draftOf(destination.id),
 						catalogueRows.current.conversations,
 						destination.id,
 						elsewhere,
@@ -6510,10 +6485,11 @@ export function App({
 					const view = kept ?? (await api.newConversation(destination.id, { background: true }))
 					// A draft that was passed over because it holds something stays the one "New" returns to.
 					if (!fill || !unsent(candidate) || candidate === view.id)
-						projectDrafts.current.set(destination.id, view.id)
+						paneWay.current.choose(destination.id, view.id, generation)
 					if (!kept) {
 						setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
 						setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+						draftsRef.current[view.id] ??= ''
 					}
 					// A kept draft may be no tab of this pane (another conversation took its place, or the app
 					// restarted): it comes to the front as a tab, which also reads its saved text.
@@ -6558,12 +6534,16 @@ export function App({
 							seed = undefined
 						}
 					}
-					// Words left in this place's own box, before a look elsewhere, come to its draft.
-					if (!fill)
+					// Words left in this place's own box, before a look elsewhere, come to its draft, whose
+					// own are read first, so that they join in the step that draws it.
+					if (!fill) {
+						await typedAheadPorts.current.load(view.id).catch(() => undefined)
+						if (generation !== navigation.current) return
 						pendingCarry.current = {
 							from: paneOwnerOfRef.current(destination.isChat ? '' : destination.id),
 							target: view.id,
 						}
+					}
 					setSessionId(view.id)
 					if (seed) {
 						const words = seed
@@ -6584,7 +6564,8 @@ export function App({
 				turnBack(generation)
 				throw failure
 			} finally {
-				if (makingNew.current === generation) makingNew.current = -1
+				paneWay.current.made(generation)
+				earlyKeys.over(generation)
 				if (generation === navigation.current) setLoading(false)
 			}
 			return opened
@@ -6595,6 +6576,7 @@ export function App({
 			updateProject,
 			setOut,
 			turnBack,
+			earlyKeys,
 			api,
 			retireTabs,
 			heldElsewhere,
@@ -6613,8 +6595,7 @@ export function App({
 	const openingAnotherRef = useRef<(id: string) => boolean>(() => false)
 	newOnScreen.current = () => {
 		if (project?.palId || activeTerminal || restoreHold) return false
-		// A project's own screen (connecting, failed, access) has no box to put the cursor in.
-		if (!sessionId && project && stage !== 'ready' && !homeShown) return false
+		if (pageWithoutBox) return false
 		// A chat nothing was sent in is that screen too: another would make another hidden one.
 		const untouchedChat =
 			project?.isChat &&
@@ -6624,7 +6605,7 @@ export function App({
 			// One with a message on its way is not that screen any more, though nothing shows it yet.
 			!outgoingRef.current.some((item) => item.owner === sessionId)
 		if (sessionId ? !untouchedChat : group.activeTabId && !homeOverTabs) return false
-		const draft = project && !project.isChat ? projectDrafts.current.get(project.id) : undefined
+		const draft = project && !project.isChat ? paneWay.current.draftOf(project.id) : undefined
 		if (draft && draftHoldsRef.current(draft)) return false
 		rememberPlace(projectId)
 		setConversationSelection(null)
@@ -6827,7 +6808,7 @@ export function App({
 			// Another place was pressed meanwhile: nothing is made or brought to the front for this one.
 			if (generation !== navigation.current) return ''
 			const candidate = draftCandidate(
-				projectDrafts.current.get(item.id),
+				paneWay.current.draftOf(item.id),
 				catalogueRows.current.conversations,
 				item.id,
 				elsewhere,
@@ -6839,7 +6820,7 @@ export function App({
 				thread: threadsRef.current[candidate ?? ''],
 			})
 			if (reused) {
-				projectDrafts.current.set(item.id, reused)
+				paneWay.current.choose(item.id, reused, generation)
 				await bringDraftToFront(reused)
 				return reused
 			}
@@ -6854,7 +6835,7 @@ export function App({
 			if (making) return shown(making)
 			const flight = (async () => {
 				const view = await api.newConversation(item.id, { background: true })
-				projectDrafts.current.set(item.id, view.id)
+				paneWay.current.choose(item.id, view.id, generation)
 				setConversations((all) => [view, ...all.filter((row) => row.id !== view.id)])
 				setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
 				// New, so its box is known to hold nothing.
@@ -7029,6 +7010,7 @@ export function App({
 		markCommand: (owner, on) => markCommand(marksOf(owner), owner, on),
 		moveCommand: (from, to, words, box) => moveCommandDraft(from, to, words, box),
 		movePasted: (from, to, box) => movePasted(from, to, box),
+		moveComments,
 		edited: (owner, box, edit, after) => {
 			const paste = pendingPaste.current
 			if (paste) pendingPaste.current = { ...paste, owner, start: after + paste.start }
@@ -7058,14 +7040,34 @@ export function App({
 		const carry = pendingCarry.current
 		if (!carry || carry.target !== draftOwner) return
 		pendingCarry.current = undefined
-		if (carry.from !== carry.target) endPress(carry.from, carry.target)
-		if (!boxMoves.busy() && handOver(carry.from, carry.target)) return
+		moveComments(carry.from, carry.target)
+		const moved = !boxMoves.busy() && handOver(carry.from, carry.target)
+		const press = heldPressRef.current
+		// An Enter pressed on just what this box holds now goes on waiting here. What asked for a
+		// worktree waited for a conversation of its own.
+		if (
+			moved &&
+			press?.owner === carry.from &&
+			press.words === draftsRef.current[carry.target] &&
+			(press.place?.worktree ?? 'null') === 'null'
+		)
+			keepPress({
+				...press,
+				owner: carry.target,
+				place: undefined,
+				reading: true,
+				files: undefined,
+				edits: draftEditRevisions.current.get(carry.target) ?? 0,
+			})
+		else if (carry.from !== carry.target) endPress(carry.from, carry.target)
+		if (moved) return
 		void boxMoves(() => moveBoxRef.current(carry.from, carry.target)).catch((failure) =>
 			showError(failure, 'move your message'),
 		)
 	})
 	const composerFocusFor = useRef(-1)
-	useEffect(() => {
+	// In the step that draws the box, so that no key comes in between.
+	useLayoutEffect(() => {
 		const field = input.current
 		if (composerFocusFor.current !== navigation.current || !field || field.disabled) return
 		if (!context.current.focused || context.current.frozen) return
@@ -7096,12 +7098,6 @@ export function App({
 			!item.palId && !item.isChat && Boolean(api.openOverview) && overviewUnsettled(),
 		[api],
 	)
-	/** The draft such a project (`id`) opened on, and the way that led there, until that is known. */
-	const [openedAhead, setOpenedAhead] = useState<{
-		id: string
-		draft: string
-		generation: number
-	}>()
 	const landOpenConversationRef = useRef<(view: ConversationView, from?: string) => Promise<void>>(
 		async () => {},
 	)
@@ -7118,8 +7114,12 @@ export function App({
 					// The chat could not be made now: the project opens on its ordinary conversation.
 				}
 			}
+			const { tabs } = context.current.group
 			const draft = await createProjectDraft(item, generation)
-			if (unsettled && draft) setOpenedAhead({ id: item.id, draft, generation })
+			// One from before holds words of its own, which are there when it shows.
+			if (draft) await typedAheadPorts.current.load(draft).catch(() => undefined)
+			if (unsettled && draft && generation === navigation.current)
+				setOpenedAhead({ id: item.id, draft, generation, tab: tabs.includes(draft) })
 			return draft
 		},
 		[api, createProjectDraft, chatUnsettled],
@@ -7146,7 +7146,6 @@ export function App({
 			: undefined
 	const filesWaitRef = useRef(filesWait)
 	filesWaitRef.current = filesWait
-	const landedConnecting = useRef<OwedPlace>(undefined)
 	const paneOwnerOfRef = useRef(paneOwnerOf)
 	paneOwnerOfRef.current = paneOwnerOf
 	// A new project opens at once, while its engine starts; when it is ready its first conversation
@@ -7154,57 +7153,47 @@ export function App({
 	useEffect(() => {
 		void restoreAsked
 		void waitingTick
-		const landed = landedConnecting.current
-		// A conversation pressed since comes first, once its project has listed it.
-		if (!landed || landed.opening || frozen) return
-		if (waitingToOpen.current || awaitedPress.current || noticeWaits) return
-		const item = projects.find((candidate) => candidate.id === landed.id)
-		if (!item) {
-			landedConnecting.current = undefined
-			return
-		}
+		if (frozen || noticeWaits) return
+		const due = paneWay.current.due(projects, terminalInFront)
+		if (!due) return
+		const { owed, item } = due
 		// The navigation at landing: if the person went elsewhere meanwhile, nothing moves them back.
-		const generation = landed.generation
-		if (generation !== navigation.current) {
-			landedConnecting.current = undefined
-			return
-		}
-		// Kept while the engine starts, fails and is asked again, or the folder waits for access.
-		// A failed start leaves what waited for it where it is.
-		if (item.status === 'error') landed.held = undefined
-		if (item.status !== 'ready' || !item.trusted) return
-		// A terminal chosen since stays in front; one that was there already gives way.
-		if (landed.behind && terminalInFront) return
-		// It is opened once. What it cannot do here is not asked again and again.
-		landed.opening = true
-		stoodOn.current = undefined
+		const { generation } = owed
 		void (async () => {
-			const { held } = landed
+			const { held } = owed
 			if (held)
 				await boxMoves(() => moveBoxRef.current(held, paneOwnerOfRef.current(item.id))).catch(
 					(failure) => showError(failure, 'move your message'),
 				)
 			if (generation !== navigation.current) return
-			if (landed.asNew) return act(() => newConversationRef.current(landed.asNew?.fill, item.id))
-			if (landed.home) return
-			const target = await landingTarget(item, generation)
-			if (!target || generation !== navigation.current) return
+			if (owed.home) return
+			const target = owed.asNew ? '' : await landingTarget(item, generation)
+			if (generation !== navigation.current) return
+			// What opens now is a way of its own, and its failure does not ask for this one again.
+			paneWay.current.opened(owed)
+			if (owed.asNew)
+				return act(() =>
+					heldKeyboard.goOn(() => newConversationRef.current(owed.asNew?.fill, item.id)),
+				)
+			if (!target) return
 			arriveWithBox({
 				target,
 				from: paneOwnerOfRef.current(item.id),
 				box: target,
 				carry: carryPendingDraft,
 				opened: arriveOverview,
-				show: () => setSessionId(target),
+				show: () => {
+					// One from before is read now, and its box goes on meanwhile.
+					setPickedChat(target)
+					setSessionId(target)
+				},
 			})
 		})()
 			.catch((failure) => {
 				turnBack(generation)
 				showError(failure, 'open the new project')
 			})
-			.finally(() => {
-				if (landedConnecting.current === landed) landedConnecting.current = undefined
-			})
+			.finally(() => paneWay.current.opened(owed))
 	}, [
 		projects,
 		restoreAsked,
@@ -7230,7 +7219,7 @@ export function App({
 			// A project whose engine is still starting (a new one), or that waits for the person's
 			// say, gets its chat when it is ready.
 			if (item.status === 'connecting' || !item.trusted)
-				landedConnecting.current = { id: item.id, generation, held }
+				paneWay.current.owed = { id: item.id, generation, held }
 			// Main trusted an ordinary pick itself; a broad folder or one with settings that run
 			// code waits for the dialog.
 			if (item.broadFolder) setFolderAccess({ projectId: item.id, broad: item.broadFolder })
@@ -7404,7 +7393,7 @@ export function App({
 	/** The box `from` goes to a place's own box. Its files wait until that folder takes them. */
 	const carryHome = (from: string, item: ProjectView | undefined, id: string) => {
 		const held = filesWait(item, from)
-		if (held) landedConnecting.current = { id, generation: navigation.current, held, home: true }
+		if (held) paneWay.current.owed = { id, generation: navigation.current, held, home: true }
 		else carryPendingDraft(from, paneOwnerOf(id))
 	}
 	/**
@@ -7494,10 +7483,11 @@ export function App({
 		}
 		// Pressed by its name, the project takes what is typed from here on.
 		const generation = setOut(from ? { keeps: from } : { project: id })
+		if (!from) earlyKeys.begin(generation, heldKeyboard.pressed)
 		// Still connecting or waiting for access: its home says so now, and the chat, or the draft where
 		// projects have none, opens once it can.
 		const held = filesWait(item, from)
-		if (!usable) landedConnecting.current = { id, generation, held, ...(asNew ? { asNew } : {}) }
+		if (!usable) paneWay.current.owed = { id, generation, held, ...(asNew ? { asNew } : {}) }
 		if (!from) composerFocusFor.current = generation
 		setLoading(true)
 		let arrived = false
@@ -7521,7 +7511,8 @@ export function App({
 			projectLanding.current = { session: target, generation }
 			setProjectId(id)
 			setSessionId(target)
-			if (unsettled && target) setOpenedAhead({ id, draft: target, generation })
+			if (unsettled && target)
+				setOpenedAhead({ id, draft: target, generation, tab: group.tabs.includes(target) })
 			setConversationSelection(null)
 			setPalScreen(undefined)
 			setRailSection(null)
@@ -7531,17 +7522,33 @@ export function App({
 			arrived = true
 		} finally {
 			typedAhead.settle(generation)
+			earlyKeys.over(generation)
 			if (generation === navigation.current) setLoading(false)
 			if (!arrived) turnBack(generation)
 		}
 	}
 	selectProjectRef.current = selectProject
-	/** Something was begun in a draft: a message, on its way or sent, or what its box holds. */
+	/** How the message in `openedAhead` was set to go before the person changed anything. */
+	const settingsAhead = useRef<{ draft: string; settings: string }>(undefined)
+	if (!openedAhead) settingsAhead.current = undefined
+	else if (openedAhead.draft === draftOwner && !savedSettings.loading)
+		settingsAhead.current ??= {
+			draft: draftOwner,
+			settings: JSON.stringify(savedSettings.get(draftOwner)),
+		}
+	/**
+	 * Something was begun in a draft: a message, on its way or sent, or what its box holds. So it was
+	 * with a dictation, a menu that is open, and another model, effort or mode.
+	 */
 	const begunIn = async (draft: string): Promise<boolean> => {
 		const occupied = await draftOccupied(draft)
 		const made = threadsRef.current[draft]
+		const before = settingsAhead.current
 		return (
 			occupied ||
+			voice.phase !== 'off' ||
+			somethingOpenOver() ||
+			(before?.draft === draft && before.settings !== JSON.stringify(savedSettings.get(draft))) ||
 			boxMoves.busy() ||
 			holdsCommand(viewState, draft) ||
 			outgoingRef.current.some((item) => item.owner === draft) ||
@@ -7551,31 +7558,43 @@ export function App({
 	const begunInRef = useRef(begunIn)
 	begunInRef.current = begunIn
 	// Nothing waits for the settings: the project opened on its draft, which works like any other. Where
-	// they say that it has a chat, that takes the draft's place, unless something was begun there or the
-	// person went on.
+	// they say that it has a chat, that takes the draft's place, unless something was begun there, the
+	// person went on or is in another pane, or the chat cannot be made.
 	useEffect(() => {
 		if (!openedAhead || openedAhead.draft !== sessionId || terminalInFront) return
 		let current = true
 		void (async () => {
-			const chat = await overviewSettled()
-			const stays = !chat || (await begunInRef.current(openedAhead.draft))
+			const { id, draft, generation, tab } = openedAhead
+			const stays = async () => !context.current.focused || (await begunInRef.current(draft))
+			const comes = (await overviewSettled()) && !(await stays()) && current
+			const chat = comes && (await makeOverviewRef.current(id).catch(() => undefined))
+			const gone = !chat || (await stays())
 			if (!current) return
 			setOpenedAhead(undefined)
-			if (!stays && !navigationSuperseded(openedAhead.generation))
-				void act(() => selectProjectRef.current(openedAhead.id))
+			if (gone || navigationSuperseded(generation)) return
+			await act(() => heldKeyboard.goOn(() => selectProjectRef.current(id)))
+			// Nobody asked for the draft it opened on: its tab goes with it.
+			if (!tab && activeSession.current === chat.id)
+				void retireTabs([draft], context.current.group.id)
 		})()
 		return () => {
 			current = false
 		}
-	}, [openedAhead, sessionId, terminalInFront, navigationSuperseded, act])
+	}, [openedAhead, sessionId, terminalInFront, navigationSuperseded, act, retireTabs])
 	/** What is kept of a conversation's box: its words, its settings and its files. */
 	const readBox = useCallback(
 		(id: string) => {
 			// Words put in the box after the stored draft was asked for, carried from another box, are
-			// newer than what was stored.
+			// newer than what was stored. While they are still being carried the store has the older ones.
 			const boxed = draftsRef.current[id]
+			const carried = boxMoves.busy() ? boxed : undefined
+			// A message on its way has left the box; its words stay stored until it is taken.
+			const sent = sendingRef.current.has(id)
+				? outgoingRef.current.find((item) => item.owner === id)?.text
+				: undefined
+			const inBox = (stored: string) => carried ?? (stored === sent ? '' : stored)
 			const reads = {
-				draft: api.draft(id).then((stored) => ({ stored, boxed })),
+				draft: api.draft(id).then((stored) => ({ stored: inBox(stored), boxed })),
 				settings: savedSettings.refresh(id),
 				files: attached.reload(id),
 			}
@@ -7583,7 +7602,7 @@ export function App({
 			void Promise.allSettled(Object.values(reads))
 			return reads
 		},
-		[api, savedSettings.refresh, attached.reload],
+		[api, savedSettings.refresh, attached.reload, boxMoves],
 	)
 	const openConversation = useCallback(
 		(
@@ -7602,12 +7621,15 @@ export function App({
 				return flight.promise
 			}
 			const generation = restoring
-				? ++navigation.current
+				? paneWay.current.step()
 				: setOut({
 						to: view.id,
 						...(view.overview ? { chatOf: view.projectId } : {}),
 						keeps: from,
 					})
+			// Pressed by the person, and not what a project opens by itself.
+			if (!restoring && from === undefined)
+				earlyKeys.begin(generation, heldKeyboard.pressed, view.id)
 			wantedChat.current = view.id
 			// The home whose box comes along stays on screen, in use, until this conversation is read.
 			const homeStays = !!from && from === draftOwnerRef.current && !activeSession.current
@@ -7909,6 +7931,7 @@ export function App({
 				const last = openFlights.current.get(view.id) === current
 				if (last) openFlights.current.delete(view.id)
 				if (!restoring) typedAhead.settle(generation)
+				earlyKeys.over(generation)
 				if (!homeStays) return
 				setArrivingChat((now) => (now === view.id ? '' : now))
 				// The person went on from the home meanwhile: it stays, over the chat's tab.
@@ -7929,9 +7952,11 @@ export function App({
 			carryPendingDraft,
 			retireTabs,
 			typedAhead,
+			earlyKeys,
 		],
 	)
-	landOpenConversationRef.current = (view, from) => openConversation(view, 'projects', false, from)
+	landOpenConversationRef.current = (view, from) =>
+		heldKeyboard.goOn(() => openConversation(view, 'projects', false, from))
 	/**
 	 * A press on the conversation this pane has in front, while an older press leads elsewhere: that
 	 * one ends, and a tab it is already bringing to the front goes behind this one again.
@@ -7945,7 +7970,7 @@ export function App({
 			...(view.overview ? { chatOf: view.projectId } : {}),
 		})
 		// A project's own page the pane stood on is not where it goes back to.
-		stoodOn.current = undefined
+		paneWay.current.shows('', view.id)
 		if (leaving || activeTerminal) {
 			// Until the host has moved it back, the tab it shows in between is not opened.
 			bringing.current = view.id
@@ -7962,6 +7987,13 @@ export function App({
 	}
 	/** The box in front until what was pressed is there: at a start, the one of the tab it brings back. */
 	const boxAhead = () => (restoreHold ? group.activeTabId : draftOwnerRef.current)
+	/** A press on what is not listed yet: the box in front is for that from the first key on. */
+	const setOutToWait = (way: Way): number => {
+		const generation = setOut({ ...way, ahead: boxAhead() })
+		composerFocusFor.current = generation
+		earlyKeys.begin(generation, heldKeyboard.pressed)
+		return generation
+	}
 	/**
 	 * A press on a conversation its project has not listed yet: it opens once it is listed, and the
 	 * pane goes on meanwhile with what it had, but for its box: what is typed there is for the
@@ -7974,12 +8006,11 @@ export function App({
 	) => {
 		if (view.id === group.activeTabId && !restoresNoTab && !activeTerminal && !pageOpen)
 			return stayWith(view)
-		const generation = setOut({
+		const generation = setOutToWait({
 			to: view.id,
 			...(view.overview ? { chatOf: view.projectId } : {}),
-			ahead: boxAhead(),
 		})
-		waitingToOpen.current = { view, collection, navigation: generation, gone }
+		paneWay.current.waiting = { view, collection, navigation: generation, gone }
 		turnBack(generation)
 		// Nothing is listed yet for this project: the effect that opens it looks again when it is.
 		setWaitingTick((value) => value + 1)
@@ -7997,10 +8028,10 @@ export function App({
 	): Promise<ScheduledRunOpening | undefined> => {
 		if (!api.openScheduledRun) return undefined
 		const generation = setOut({ to: id })
-		awaitedPress.current = { navigation: generation }
+		paneWay.current.pressed = { navigation: generation }
 		turnBack(generation)
 		const goneOn = () => {
-			if (awaitedPress.current?.navigation === generation) forgetDeferred()
+			if (paneWay.current.pressed?.navigation === generation) forgetDeferred()
 			return navigationSuperseded(generation)
 		}
 		try {
@@ -8144,6 +8175,9 @@ export function App({
 	])
 	// The catalogue counts as listed once it was read for the projects now known: it can be "ready"
 	// from an empty project list a moment before the first project's conversations arrive.
+	// Said first, for whatever opens in the same step a project that has only just connected.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: other projects are the reason.
+	useLayoutEffect(() => catalogueWait.current.set(false), [projects])
 	useEffect(() => {
 		void catalogueEpoch
 		void conversations
@@ -8181,7 +8215,7 @@ export function App({
 			activation.current = null
 			askAhead.current.drop()
 			if (sessionId && !group.tabs.includes(sessionId)) {
-				navigation.current++
+				paneWay.current.step()
 				setSessionId('')
 				setConversationSelection(null)
 				leaveForHome.current()
@@ -8219,7 +8253,7 @@ export function App({
 			aheadOfList.current = ''
 			// The list does not have it: it gets the screen it would have had by waiting for the list.
 			if (opened === target && !conversations.some((item) => item.id === target)) {
-				navigation.current++
+				paneWay.current.step()
 				activation.current = null
 				setLoading(false)
 				setSessionId('')
@@ -8228,8 +8262,8 @@ export function App({
 		}
 		if (!projectsLoaded || !(listed || early) || activation.current === target) return
 		// The project pressed last is owed its chat here: the tab still in front is the one it leaves.
-		const owed = landedConnecting.current
-		if (owed?.generation === navigation.current && !owed.home) return
+		const owed = paneWay.current.leadsTo
+		if (owed && !owed.home) return
 		// A press on another conversation is on its way: the tab still in front is the one it leaves,
 		// and opening that one here would undo the press.
 		if (bringing.current && bringing.current !== target) return
@@ -9445,7 +9479,7 @@ export function App({
 					return
 				}
 			}
-			const opening = openConversation(latest)
+			const opening = heldKeyboard.goOn(() => openConversation(latest))
 			loadingGeneration = navigation.current
 			await opening
 		} catch (failure) {
@@ -9866,16 +9900,20 @@ export function App({
 		// The chat already in front keeps its box as it is.
 		const inFront = Boolean(sessionId && conversation?.overview && conversation.projectId === id)
 		const generation = setOut(inFront ? { keeps: sessionId } : { project: id })
-		if (!inFront) composerFocusFor.current = generation
+		if (!inFront) {
+			composerFocusFor.current = generation
+			earlyKeys.begin(generation, heldKeyboard.pressed)
+		}
 		try {
 			const view = await makeOverview(id)
 			if (generation !== navigation.current) return
 			typedAhead.heading(generation, view.id)
-			await openConversation(view)
+			await heldKeyboard.goOn(() => openConversation(view))
 			return view
 		} finally {
 			// Its opening is a way of its own: these are for a chat that never came to that.
 			typedAhead.settle(generation)
+			earlyKeys.over(generation)
 			turnBack(generation)
 		}
 	}
@@ -10750,6 +10788,12 @@ export function App({
 				)
 			})()
 		: null
+	/** The project in front still opens its conversation here. */
+	const owedHere = paneWay.current.opensIn(projectId)
+	/** This box goes along to the conversation that is made, or that its project opens, here. */
+	const boxGoesAlong =
+		!sessionId &&
+		(creatingHere.current || Boolean(arrivingChat) || paneWay.current.arrivesIn(projectId))
 	const composerDraftDisabled =
 		loading ||
 		frozen ||
@@ -10757,8 +10801,7 @@ export function App({
 			!restoreBox &&
 			(restoringTabs ||
 				// A home shown over the tabs leaves the front one unopened; its box takes words all the same.
-				// While the conversation of this box is made, what is typed goes along to it.
-				(!(creatingHere.current && !sessionId) &&
+				(!boxGoesAlong &&
 					boxWaitsForTab({ activeTabId: group.activeTabId, sessionId, atHome: homeOverTabs }))))
 	const composerConnected = standIn
 		? providerReady && attached.loaded && !savedSettings.loading && !loading && !restoringTabs
@@ -11127,18 +11170,11 @@ export function App({
 			const pressed = heldPressRef.current
 			if (pressed?.owner === owner) keepPress({ ...pressed, words: draftsRef.current[owner] ?? '' })
 		}
-		const [first] = outsideFolders
-		if (first === undefined) return
+		if (!outsideFolders.length) return
 		endPress(owner)
 		const owned = project && !project.isChat && !project.palId ? project.id : undefined
-		const said =
-			outsideFolders.length === 1
-				? `“${first}” is a folder outside this ${owned ? 'project' : 'conversation'}, so it wasn’t attached.`
-				: `${outsideFolders.length} folders outside this ${owned ? 'project' : 'conversation'} weren’t attached.`
 		notify(
-			owned
-				? `${said} Add it to the project to let Namzu read it.`
-				: `${said} Drop the files you need instead.`,
+			outsideText(outsideFolders, Boolean(owned)),
 			owned
 				? {
 						action: {
@@ -11281,6 +11317,8 @@ export function App({
 				const item = itemId ? items.find((item) => item.id === itemId) : items.at(-1)
 				const message = await api.takeQueued(target, itemId)
 				if (message !== null) {
+					// An Enter that waits was pressed before these words and files were in the box.
+					endPress(target)
 					// What was typed while it was on its way stays, after the words that came back.
 					const typed = draftsRef.current[target] ?? ''
 					if (typed.trim() && typed !== message) joinInBox(target, typed, message)
@@ -11323,6 +11361,7 @@ export function App({
 			api,
 			palHere,
 			showInBox,
+			endPress,
 		],
 	)
 	const chosenProviderLabel = activeProviders.available.find(
@@ -12121,6 +12160,9 @@ export function App({
 		!thread.running &&
 		thread.messages.length === 0 &&
 		conversation?.title === EMPTY_CONVERSATION_TITLE
+	/** The box of a home goes to its project's own chat, which is on its way: so does what it sends. */
+	const chatOwedHere =
+		atHome && (Boolean(arrivingChat) || (owedHere && overviewIsOn() && !project?.isChat))
 	/** The new conversation cannot take a send yet: no chat made, connecting, or still being read. */
 	const placeWaiting =
 		(atHome || emptyNew) &&
@@ -12129,7 +12171,8 @@ export function App({
 			project?.status === 'connecting' ||
 			(project?.status === 'ready' &&
 				project.trusted &&
-				(restoringTabs ||
+				(chatOwedHere ||
+					restoringTabs ||
 					!providerReady ||
 					!attached.loaded ||
 					savedSettings.loading ||
@@ -13324,9 +13367,26 @@ export function App({
 		: null
 	latestSend.current = send
 	/** Enter or a send button in the box. Ahead of a project's chat it is for that chat's box. */
-	const pressSend = async (delivery: 'current' | 'queue' = 'current', stay = false) => {
+	const pressSend = (delivery: 'current' | 'queue' = 'current', stay = false) => {
+		// What Enter was pressed on is taken at the key: until the send begins the box can go over to the
+		// conversation that was on its way, and the old one is empty then.
 		if (typedAhead.enter(delivery)) return
-		await send(delivery, undefined, false, undefined, false, stay)
+		const pressed = boxNow()
+		void atBox(async () => {
+			const front = draftOwnerRef.current
+			if (front !== pressed.owner && !draftsRef.current[pressed.owner]) {
+				const words = draftsRef.current[front] ?? ''
+				const over = pressGoneOver(
+					pressed,
+					{ delivery, ...(stay ? { stay } : {}) },
+					{ owner: front, words, edits: draftEditRevisions.current.get(front) ?? 0 },
+				)
+				if (over) return keepPress(over)
+				// Among other words there, they are not what Enter was pressed on.
+				if (pressed.words.trim() && words.includes(pressed.words)) return setPlaceDropped(front)
+			}
+			await send(delivery, undefined, false, undefined, false, stay)
+		})
 	}
 	// A kept press sends once nothing is in its way and `goesByItself` allows it. A change of where
 	// it would go ends it too, and so does a failure of what it waited for; Escape and Stop take it
@@ -13355,7 +13415,8 @@ export function App({
 			readStillOut({ restoring: restoringTabs, providers: providerReady, files: attached.loaded })
 		)
 			return
-		if (heldPress.place && (placeWaiting || loading)) return
+		// Nothing is sent while the pane is on its way, and nothing would say so.
+		if (loading || (heldPress.place && placeWaiting)) return
 		if (
 			heldPress.adding ||
 			sendingRef.current.has(draftOwner) ||
@@ -13416,7 +13477,11 @@ export function App({
 	useArrivalFocus(
 		// The box a start brings back takes the cursor as soon as it shows.
 		(!activeTerminal && restoreBox) ||
-			(!activeTerminal && !restoreHold && !palConversation && (atHome || emptyStage)
+			(!activeTerminal &&
+			!restoreHold &&
+			!palConversation &&
+			!pageWithoutBox &&
+			(atHome || emptyStage)
 				? sessionId || (project && !project.isChat ? project.id : NO_PROJECT_DRAFT)
 				: undefined),
 		input,
@@ -13836,6 +13901,29 @@ export function App({
 	useEffect(() => {
 		if (voiceRequested.current) startVoiceRequest()
 	}, [startVoiceRequest, sessionId, listening.state, voice.way])
+	writeEarly.current = (words, to) => {
+		// Another pane has it, or none yet: a copy of its box here would be saved over that one's.
+		if (to !== undefined && !paneSaves(to)) return placelessWords.keep(to, words)
+		const front = draftOwnerRef.current
+		const owner = to ?? typedAhead.shownIn(front) ?? front
+		void boxWords(owner)
+			.catch(() => '')
+			.then(() => {
+				const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+				typedAheadPorts.current.write(owner, formatReferenceDraft(text + words, references))
+			})
+	}
+	useEarlyKeys(earlyKeys, {
+		owner: draftOwner,
+		tabs: group.tabs,
+		ready: Boolean(aheadKey) || draftsRef.current[draftOwner] !== undefined,
+		load: (owner) => void boxWords(owner).catch(() => undefined),
+		allowed: () => context.current.focused && !context.current.frozen && !settingsOpen,
+		field: () => input.current,
+		opens: !error || restoreOwed,
+		notSent: setPlaceDropped,
+		write: (owner, words) => writeEarly.current(words, owner),
+	})
 	// With nothing selected, what is typed goes into this pane's message box.
 	useTypeToWrite({
 		enabled: desktopSettings.settings?.typeToWrite === true && focused && !frozen && !settingsOpen,
@@ -14365,7 +14453,7 @@ export function App({
 		if (!openingAnother(group.activeTabId)) return
 		turnBack(setOut({ keeps: draftOwnerRef.current }))
 		// A project still owed comes once the terminal chosen now is gone from the front.
-		if (landedConnecting.current) landedConnecting.current.behind = true
+		if (paneWay.current.owed) paneWay.current.owed.behind = true
 	}
 	const showTerminal = (id: string) => {
 		endOpening()
@@ -14375,10 +14463,7 @@ export function App({
 		// Behind a terminal a conversation is already open; the one a home or a project's own page
 		// holds is not yet.
 		const behind =
-			activeTerminal &&
-			!homeOverTabs &&
-			view.id === group.activeTabId &&
-			landedConnecting.current?.generation !== navigation.current
+			activeTerminal && !homeOverTabs && view.id === group.activeTabId && !paneWay.current.leadsTo
 		if (!behind) void act(() => openConversation(view))
 		else if (openingAnother(view.id)) stayWith(view)
 		else activateTab(view.id)
@@ -14414,6 +14499,8 @@ export function App({
 			setDiscardingDraft(view)
 			return Promise.resolve()
 		}
+		// The box of what comes to the front gets the cursor.
+		heldKeyboard.release()
 		return onAction({ kind: 'close', groupId: group.id, tabId, remember: true })
 	}
 	// With the strip hidden the chords step through the conversation in front (and the one behind a
@@ -14456,10 +14543,8 @@ export function App({
 	// to a conversation its project has not listed yet, or that is still being made.
 	const openingAnother = (id: string) =>
 		loading ||
-		landedConnecting.current?.generation === navigation.current ||
+		paneWay.current.pending ||
 		typedAhead.shownIn(draftOwnerRef.current) !== undefined ||
-		Boolean(waitingToOpen.current) ||
-		Boolean(awaitedPress.current) ||
 		(noticeConversation !== undefined &&
 			(noticeConversation.way ?? navigation.current) === navigation.current) ||
 		[...openFlights.current].some(
@@ -14576,8 +14661,11 @@ export function App({
 				})
 				.catch(() => undefined)
 	}, [api, focused, tabMenuClose, tabMenuSeveral])
-	const openConversationRef = useRef<(view: ConversationView) => void>(() => {})
-	openConversationRef.current = (view) => void act(() => openConversation(view))
+	const openConversationRef = useRef<(view: ConversationView, goesOn?: boolean) => void>(() => {})
+	openConversationRef.current = (view, goesOn = false) => {
+		const open = () => openConversation(view)
+		void act(goesOn ? () => heldKeyboard.goOn(open) : open)
+	}
 	// "Set it up for me": a new conversation, titled, that is always ask-first, with the prepared
 	// message sent at once. The person's default permission mode is not used and no allowlist is added.
 	const titleOwed = useRef<{ id: string; title: string } | null>(null)
@@ -14751,7 +14839,7 @@ export function App({
 		if (action.kind === 'open') {
 			// Settings would cover the conversation that was asked for.
 			setSettingsOpen(false)
-			openConversationRef.current(action.view)
+			openConversationRef.current(action.view, way !== undefined)
 			setRevealConversation(id)
 			return
 		}
@@ -14777,7 +14865,7 @@ export function App({
 				if (opening.restored) notify(RUN_RESTORED)
 				updateProject(opening.project)
 				setRailSection(null)
-				openConversationRef.current(opening.conversation)
+				openConversationRef.current(opening.conversation, true)
 				setRevealConversation(opening.conversation.id)
 			},
 			() => unopened(),
@@ -15240,84 +15328,29 @@ export function App({
 			}),
 	)
 	const canCyclePanes = detailsOpen && openKinds(paneLayout).length > 0
-	const addLineReference = () => {
-		if (
-			!draftReadable ||
-			cliSurface ||
-			!lineSelection ||
-			sendingRef.current.has(draftOwner) ||
-			editingQueue.current.has(draftOwner)
-		)
-			return
-		const { text, references } = readReferenceDraft(wordsInBox())
-		const key = referenceKey(lineSelection.reference)
-		// Lines that already carry a comment are in the message, comment and all.
-		if (references.some((item) => referenceKey(item) === key && item.note !== undefined)) {
-			selectLine(lineSelection.id)
-			return
-		}
-		const value = formatReferenceDraft(text, [
-			...references.filter((reference) => referenceKey(reference) !== key),
-			lineSelection.reference,
-		])
-		if (value.length > 50_000) {
+	/** Puts what was selected somewhere in the message. False where there is no room for it. */
+	const addReference = (reference: LineReference) => {
+		const value = withReference(wordsInBox(), reference)
+		if (value && value.length > DRAFT_LIMIT) {
 			announce('Keep this draft under 50,000 characters.')
-			return
+			return false
 		}
-		changeBox(value)
-		selectLine(lineSelection.id)
+		if (value) changeBox(value)
+		return true
+	}
+	const addLineReference = () => {
+		if (lineSelection && boxTakes() && addReference(lineSelection.reference))
+			selectLine(lineSelection.id)
 	}
 	/** A selected passage of the conversation, added to the draft as a marked quote. */
 	const quotePassage = (passage: string) => {
-		if (editingQueue.current.has(draftOwner)) return
-		const { text, references } = readReferenceDraft(wordsInBox())
-		const quote = quoteReference(passage)
-		const key = referenceKey(quote)
-		// A passage with a comment is in the message already, comment and all.
-		if (
-			references.some(
-				(item) => item.quote && item.note !== undefined && item.excerpt === quote.excerpt,
-			)
-		) {
+		if (!editingQueue.current.has(boxOwner) && addReference(quoteReference(passage)))
 			input.current?.focus()
-			return
-		}
-		const value = formatReferenceDraft(text, [
-			...references.filter((reference) => referenceKey(reference) !== key),
-			quote,
-		])
-		if (value.length > 50_000) {
-			announce('Keep this draft under 50,000 characters.')
-			return
-		}
-		changeBox(value)
-		input.current?.focus()
 	}
 	/** What was selected in a terminal, added to the draft as the output it is. */
 	const addTerminalSelection = (selected: string, label: string) => {
-		if (
-			!draftReadable ||
-			cliSurface ||
-			sendingRef.current.has(draftOwner) ||
-			editingQueue.current.has(draftOwner)
-		) {
-			announce('The message box can’t take a change right now.')
-			return false
-		}
-		const added = terminalReference(selected, label)
-		if (!added) return false
-		const { text, references } = readReferenceDraft(wordsInBox())
-		const key = referenceKey(added)
-		const value = formatReferenceDraft(text, [
-			...references.filter((reference) => referenceKey(reference) !== key),
-			added,
-		])
-		if (value.length > 50_000) {
-			announce('Keep this draft under 50,000 characters.')
-			return false
-		}
-		changeBox(value)
-		return true
+		const added = boxTakes() && terminalReference(selected, label)
+		return added ? addReference(added) : false
 	}
 	// Where a message box can take a selection. A terminal of another folder than the
 	// conversation's offers nothing: its output is not about this conversation.
@@ -15456,7 +15489,6 @@ export function App({
 				atRest: true,
 				icon: <SquarePenIcon aria-hidden="true" />,
 				shortcut: paletteKeys('new-conversation'),
-				disabled: loading,
 				onAction: () => void act(newConversation),
 			},
 			{
@@ -15811,7 +15843,8 @@ export function App({
 			worktree={pageOpen || palsPage ? undefined : frontWorktree}
 			tabs={normalTabs}
 			active={activeConversationTab}
-			busy={loading || harnessBusy || frozen}
+			busy={harnessBusy || frozen}
+			loading={loading}
 			onRemove={api.removeConversation ? requestConversationRemoval : undefined}
 			actions={tabActions}
 			palNames={Object.fromEntries(pals.map((item) => [item.id, item.name]))}
@@ -16834,22 +16867,23 @@ export function App({
 	openPalRef.current = openPal
 	useEffect(() => {
 		void waitingTick
-		const waiting = waitingToOpen.current
+		const waiting = paneWay.current.waiting
 		// Nothing opens in a pane that is being moved: it is opened after that.
 		if (!waiting || frozen) return
 		if (navigationSuperseded(waiting.navigation)) {
-			waitingToOpen.current = null
+			paneWay.current.waiting = undefined
 			return typedAhead.settle(waiting.navigation)
 		}
 		const live = rowNow(waiting.view, { conversations, lists, projects })
 		if (live === 'waiting') return
-		waitingToOpen.current = null
+		paneWay.current.waiting = undefined
 		if (live !== 'gone') {
-			void act(() => openConversation(live, waiting.collection))
+			void act(() => heldKeyboard.goOn(() => openConversation(live, waiting.collection)))
 			return
 		}
 		setWaitingTick((value) => value + 1)
 		typedAhead.settle(waiting.navigation)
+		earlyKeys.over(waiting.navigation)
 		if (waiting.gone) return waiting.gone()
 		setError('This conversation is no longer available.')
 	}, [
@@ -16862,6 +16896,7 @@ export function App({
 		waitingTick,
 		navigationSuperseded,
 		typedAhead,
+		earlyKeys,
 	])
 	/** Something done to a row is asking the person already: the next that asks comes after it. */
 	const rowAsks = Boolean(
@@ -16883,14 +16918,15 @@ export function App({
 		if (gone.length) setError('This conversation is no longer available.')
 	}, [conversations, lists, projects, frozen, rowAsks, waitingTick, rowActionsWaiting])
 	useEffect(() => {
-		const waiting = awaitedPress.current
+		const waiting = paneWay.current.pressed
 		if (!waiting?.pal || palsLoading || frozen) return
 		forgetDeferred()
 		if (navigationSuperseded(waiting.navigation)) return
 		const live = pals.find((item) => item.id === waiting.pal)
-		if (live) void act(() => openPalRef.current(live))
-		else typedAhead.settle(waiting.navigation)
-	}, [palsLoading, pals, frozen, act, navigationSuperseded, forgetDeferred, typedAhead])
+		if (live) return void act(() => heldKeyboard.goOn(() => openPalRef.current(live)))
+		typedAhead.settle(waiting.navigation)
+		earlyKeys.over(waiting.navigation)
+	}, [palsLoading, pals, frozen, act, navigationSuperseded, forgetDeferred, typedAhead, earlyKeys])
 	const content = (
 		<LinkRoutedToasts route={routeLink} focused={focused} pane={paneRoot}>
 			{focused &&
@@ -16972,7 +17008,7 @@ export function App({
 								// Cancelled: what waited for this folder stays where it was written.
 								const cancelAccess = (chooseAgain = false) => {
 									const source = pickedBox()
-									const landed = landedConnecting.current
+									const landed = paneWay.current.owed
 									if (landed?.id === target.id) landed.held = undefined
 									setFolderAccess(undefined)
 									if (!chooseAgain) {
@@ -17549,7 +17585,6 @@ export function App({
 							onNewConversation={() => void act(newConversation)}
 							onNewWindow={() => newTabMenuAction('window')}
 							onOpenSettings={() => openSettings()}
-							newConversationDisabled={loading}
 							update={update}
 							onError={setError}
 						/>
@@ -17622,8 +17657,8 @@ export function App({
 									onCreate={showPalOnboarding}
 									onOpen={(value) => {
 										if (!palsLoading) return void act(() => openPal(value))
-										const generation = setOut({ to: value.id, ahead: boxAhead() })
-										awaitedPress.current = { navigation: generation, pal: value.id }
+										const generation = setOutToWait({ to: value.id })
+										paneWay.current.pressed = { navigation: generation, pal: value.id }
 										turnBack(generation)
 									}}
 								/>
@@ -18122,7 +18157,7 @@ export function App({
 								if (opening?.kind !== 'opened') return opening
 								updateProject(opening.project)
 								setRailSection(null)
-								await openConversation(opening.conversation)
+								await heldKeyboard.goOn(() => openConversation(opening.conversation))
 								return opening
 							}
 							const wanted = folder ? normalizeFolder(folder) : undefined
@@ -18381,7 +18416,7 @@ export function App({
 					// The conversation's project is not known yet.
 					<div className="welcome" aria-busy="true" />
 				) : !restoreBox && project && !homeShown && stage === 'connecting' ? (
-					<ProjectConnecting key={project.id} name={project.name} noProject={project.isChat} />
+					<ProjectConnecting key={project.id} name={project.name} />
 				) : !restoreBox && project && !homeShown && stage === 'error' && project.missing ? (
 					<ProjectFolderMissing
 						name={project.name}
@@ -18955,7 +18990,7 @@ export function App({
 										onQuote={quotePassage}
 										commentOn=".message-body"
 										onComment={(passage, range) => {
-											if (editingQueue.current.has(draftOwner)) return
+											if (editingQueue.current.has(boxOwner)) return
 											passageComments.start(passage, passagePlace(range, passage), (reference) => {
 												const body = transcript.current
 												const found =
@@ -19112,7 +19147,7 @@ export function App({
 								attachmentsSupported={!externalHarness}
 								reviewModes={offeredPermissionModes(permissionEngine, place.permissionModes)}
 								permissionScope={draftOwner}
-								draftOwner={aheadKey ?? draftOwner}
+								draftOwner={boxOwner}
 								onLeaveProject={() => (sessionId ? void act(leaveProject) : chooseHomePlace(''))}
 								projects={projects.filter((item) => !item.palId)}
 								onSelectProject={(item) =>
@@ -19139,7 +19174,7 @@ export function App({
 								onDraftChange={changeBox}
 								commandTyped={commandDrafts.current.get(draftOwner)?.draft === draft}
 								onMaterialPaste={(paste) => {
-									pendingPaste.current = { owner: aheadKey ?? draftOwner, ...paste }
+									pendingPaste.current = { owner: boxOwner, ...paste }
 								}}
 								providers={activeProviders}
 								modelSelectionReady={
@@ -19467,15 +19502,15 @@ export function App({
 								enterBehavior={desktopSettings.settings?.composerEnter}
 								followUp={desktopSettings.settings?.followUpBehavior}
 								holding={heldPress?.owner === draftOwner && !heldPress.place}
-								onSend={() => void atBox(pressSend)}
+								onSend={() => pressSend()}
 								shellOffered={shellOffered}
 								shellPending={Boolean(restoreBox)}
 								{...((atHome || emptyNew) && !cliSurface && !palConversation
 									? {
-											onSendStay: () => void atBox(() => pressSend('current', true)),
+											onSendStay: () => pressSend('current', true),
 										}
 									: {})}
-								onQueue={() => void atBox(() => pressSend('queue'))}
+								onQueue={() => pressSend('queue')}
 								onNameModel={nameModel}
 								onStop={() => stopReply(draftOwner)}
 								stoppable={sendingHere || summarisingByHand.includes(draftOwner)}

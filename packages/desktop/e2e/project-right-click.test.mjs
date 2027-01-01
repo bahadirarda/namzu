@@ -6,7 +6,7 @@
 // Pictures: PROJECT_RIGHT_CLICK_SHOTS=<folder> writes the menus there, dark and light.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/project-right-click.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
@@ -94,6 +94,22 @@ const focused = (w) =>
 		);
 	});
 
+// By its attribute too, for the same reason.
+const box = (w) => w.page.locator("textarea[data-draft-owner]");
+
+/** The project's own chat is there. Its box can be written in before that, while the project connects. */
+async function chatOpen(w, name) {
+	await expect(
+		w.page.locator("[data-project-welcome-heading]", { hasText: name }),
+	).toBeVisible({ timeout: T });
+	await expect(box(w)).not.toHaveAttribute(
+		"data-draft-owner",
+		/^(?:project|typed-ahead):/,
+		{ timeout: T },
+	);
+	await expect(box(w)).toBeEnabled({ timeout: T });
+}
+
 async function pointOf(locator, dx = 40) {
 	const box = await locator.boundingBox();
 	return [box.x + dx, box.y + box.height / 2];
@@ -140,9 +156,8 @@ async function twoProjects(w) {
 	);
 	await addFolderFromSearch(w, folder);
 	await expect(row(w, "Alpha")).toBeVisible({ timeout: T });
-	await expect(
-		w.page.getByRole("textbox", { name: "Message Namzu" }),
-	).toBeEnabled({ timeout: T });
+	await chatOpen(w, "Alpha");
+	await expect(box(w)).toBeFocused({ timeout: T });
 	await w.page.mouse.move(700, 400);
 	return folder;
 }
@@ -447,6 +462,79 @@ flow("a card of the Projects page answers a right-click", async (w) => {
 		timeout: T,
 	});
 });
+
+/** Starts again with "project" in front and presses "Alpha", which connects once the answer is called. */
+async function pressConnecting(w) {
+	await twoProjects(w);
+	const alpha = await box(w).getAttribute("data-draft-owner");
+	await row(w, "project").click();
+	const other = new RegExp(`^(?!project:|typed-ahead:|${alpha})`);
+	await expect(box(w)).toHaveAttribute("data-draft-owner", other, {
+		timeout: T,
+	});
+	await expect(box(w)).toBeFocused({ timeout: T });
+	const front = await box(w).getAttribute("data-draft-owner");
+	const gates = join(w.root, "gates");
+	mkdirSync(gates, { recursive: true });
+	const hold = join(gates, "Alpha.connect.hold");
+	writeFileSync(hold, "");
+	w.env = { ...w.env, NAMZU_E2E_GATE_DIR: gates };
+	await relaunch(w);
+	await expect(box(w)).toHaveAttribute("data-draft-owner", front, {
+		timeout: T,
+	});
+	await expect(box(w)).toBeFocused({ timeout: T });
+	await row(w, "Alpha").click();
+	await expect(box(w)).toHaveAttribute("data-draft-owner", /^project:/, {
+		timeout: T,
+	});
+	await expect(box(w)).toBeFocused({ timeout: T });
+	return async () => {
+		rmSync(hold);
+		await chatOpen(w, "Alpha");
+		await frames(w, 30);
+	};
+}
+
+flow(
+	"a menu closed while the project pressed connects leaves the keyboard on its row",
+	async (w) => {
+		const letGo = await pressConnecting(w);
+		await rightClick(w, row(w, "Alpha"));
+		await expect(contextMenu(w, "Alpha")).toBeVisible({ timeout: T });
+		await closeMenus(w);
+		await expect(row(w, "Alpha")).toBeFocused({ timeout: T });
+		await letGo();
+		assert.equal(await focused(w), "Open Alpha");
+		// Opened again over the chat that came, it hands the keyboard back as well.
+		await rightClick(w, row(w, "Alpha"));
+		await expect(contextMenu(w, "Alpha")).toBeVisible({ timeout: T });
+		await closeMenus(w);
+		await frames(w, 15);
+		assert.equal(await focused(w), "Open Alpha");
+		// Pressed again with the key, its chat's box takes it.
+		await w.page.keyboard.press("Enter");
+		await expect(box(w)).toBeFocused({ timeout: T });
+	},
+);
+
+flow(
+	"what was reached with the keys while the project pressed connects keeps the keyboard",
+	async (w) => {
+		const letGo = await pressConnecting(w);
+		await rightClick(w, row(w, "Alpha"));
+		await expect(contextMenu(w, "Alpha")).toBeVisible({ timeout: T });
+		await closeMenus(w);
+		await expect(row(w, "Alpha")).toBeFocused({ timeout: T });
+		await w.page.keyboard.press("Shift+Tab");
+		const reached = await focused(w);
+		assert.notEqual(reached, "Open Alpha");
+		await letGo();
+		assert.equal(await focused(w), reached);
+		await w.page.keyboard.press("Tab");
+		await expect(row(w, "Alpha")).toBeFocused({ timeout: T });
+	},
+);
 
 flow(
 	"a project not trusted now is not offered to the file manager",

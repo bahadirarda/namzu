@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { ALLOWED } from "./log-allowlist.mjs";
 import { createWorld, dispose, expect, historySeenBy, launch, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
@@ -73,12 +74,12 @@ const gate = (w, name) => join(w.root, "gates", name);
  * A project whose name is pressed before the settings are read, with its last conversation in front after
  * the start, or with none (`home`); `connecting` holds the project's engine back until the flow lets it go.
  */
-function flow(name, body, { setting = OFF, home = false, connecting = false } = {}) {
+function flow(name, body, { setting = OFF, home = false, connecting = false, draft = "", tabs = "hidden", allow } = {}) {
 	test(name, { timeout: 300_000 }, async () => {
 		const w = await createWorld({
 			answerHistory: true,
 			mainPreload: HOLD,
-			tabs: "hidden",
+			tabs,
 			rules: [
 				{ match: /older chat/, steps: [{ text: "Older answer." }] },
 				{ match: /first words/, steps: [{ text: "First answer." }] },
@@ -103,6 +104,14 @@ function flow(name, body, { setting = OFF, home = false, connecting = false } = 
 			await expect(w.page.getByText("Older answer.", { exact: true })).toBeVisible({ timeout: T });
 			await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 
+			if (draft) {
+				await w.page.getByRole("button", { name: "New conversation" }).first().click();
+				await opened(w);
+				await w.page.keyboard.type(draft);
+				const owner = await ownerOf(w);
+				await expect.poll(() => w.page.evaluate((id) => window.namzu.draft(id), owner), { timeout: T }).toBe(draft);
+			}
+
 			config(w, setting);
 			if (home) await w.page.evaluate(() => window.namzu.setSettings({ startup: "home" }));
 			w.env = { ...w.env, NAMZU_E2E_HOLD_SETTINGS: "1" };
@@ -120,7 +129,7 @@ function flow(name, body, { setting = OFF, home = false, connecting = false } = 
 			assert.deepEqual(w.faults, []);
 			failed = false;
 		} finally {
-			await dispose(w, { failed });
+			await dispose(w, { failed, allow });
 		}
 	});
 }
@@ -182,7 +191,11 @@ flow("words written in a project just opened stay with their box when it turns o
 	await opened(w);
 	const front = await ownerOf(w);
 	await w.page.keyboard.type("first words");
+	// Nor is the chat made behind it, which the list would then show.
+	const chat = await holdAnswers(w, "openOverview");
 	await settingsArrive(w);
+	await chat.asked(0);
+	await chat.go();
 	assert.equal(await ownerOf(w), front);
 	await expect(box(w)).toHaveValue("first words");
 	await pressEnter(w);
@@ -237,7 +250,7 @@ for (const [what, begin, still] of [
 
 flow("a project that connects before the settings are read opens at once, and its message stays in front", async (w) => {
 	await pressName(w);
-	await expect(box(w)).toHaveCount(0);
+	await expect(w.page.getByText("Opening…", { exact: true })).toBeVisible({ timeout: T });
 	rmSync(gate(w, "files.connect.hold"));
 	await opened(w);
 	await w.page.keyboard.type("first words");
@@ -250,7 +263,7 @@ flow("a project that connects before the settings are read opens at once, and it
 flow("a message sent while a project that just connected still makes its conversation stays in front", async (w) => {
 	const made = await holdAnswers(w, "newConversation");
 	await pressName(w);
-	await expect(box(w)).toHaveCount(0);
+	await expect(w.page.getByText("Opening…", { exact: true })).toBeVisible({ timeout: T });
 	rmSync(gate(w, "files.connect.hold"));
 	await made.asked();
 	await expect(box(w)).toBeFocused({ timeout: T });
@@ -276,3 +289,134 @@ flow("a project just opened in which nothing was begun gives way to the chat it 
 	await expect(box(w)).toBeEditable({ timeout: T });
 	await expect(box(w)).toBeFocused({ timeout: T });
 }, { setting: ON });
+
+flow("a project that has only just connected goes back to its unsent draft, not to another new conversation", async (w) => {
+	const listed = await holdAnswers(w, "conversations");
+	await pressName(w);
+	rmSync(gate(w, "files.connect.hold"));
+	await listed.asked();
+	// Meanwhile it is not known which conversations the project has: none is opened or made.
+	await w.page.evaluate(async () => {
+		for (let turn = 0; turn < 10; turn++) {
+			await window.namzu.projects();
+			await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+		}
+	});
+	await expect(box(w)).toHaveAttribute("data-draft-owner", /^project:/);
+	await listed.go();
+	await expect(box(w)).toHaveAttribute("data-draft-owner", /^(?!project:)/, { timeout: T });
+	await expect(box(w)).toHaveValue("kept words", { timeout: T });
+}, { home: true, connecting: true, draft: "kept words" });
+
+const staysEmpty = async (w, front, where = box(w)) => {
+	await settingsRead(w);
+	await expect(projectChat(w)).toHaveCount(0);
+	await expect(where).toHaveAttribute("data-draft-owner", front);
+	await expect(w.page.getByRole("alert")).toHaveCount(0);
+};
+flow("a menu open in a project just opened keeps it in front when it turns out to have a chat", async (w) => {
+	await pressName(w);
+	await opened(w);
+	const front = await ownerOf(w);
+	await w.page.getByRole("button", { name: /^Model:/ }).click();
+	await settingsArrive(w);
+	await staysEmpty(w, front);
+}, { setting: ON });
+
+flow("another mode chosen in a project just opened keeps it in front when it turns out to have a chat", async (w) => {
+	await pressName(w);
+	await opened(w);
+	const front = await ownerOf(w);
+	await w.page.getByRole("button", { name: /^Permissions:/ }).click();
+	await w.page.getByRole("menuitemradio", { name: /^Plan/ }).click();
+	await expect(w.page.getByRole("menu")).toHaveCount(0, { timeout: T });
+	await expect(w.page.getByRole("button", { name: /^Permissions: Plan/ })).toBeVisible({ timeout: T });
+	await settingsArrive(w);
+	await staysEmpty(w, front);
+}, { setting: ON });
+
+flow("New conversation pressed in a project just opened stays in front when the project turns out to have a chat", async (w) => {
+	await pressName(w);
+	await opened(w);
+	const first = await ownerOf(w);
+	const made = await holdAnswers(w, "newConversation");
+	await w.page.getByRole("button", { name: "New conversation" }).first().click();
+	await made.asked();
+	await settingsArrive(w);
+	await made.go();
+	await expect(box(w)).not.toHaveAttribute("data-draft-owner", first, { timeout: T });
+	await expect(box(w)).toBeEditable({ timeout: T });
+	await staysEmpty(w, await ownerOf(w));
+	await expect(w.page.locator("[data-composer-home]")).toBeVisible();
+}, { setting: ON });
+
+flow("a project just opened stays as it is, without an error, when the chat it should have cannot be made", async (w) => {
+	await pressName(w);
+	await opened(w);
+	const front = await ownerOf(w);
+	await w.app.evaluate(({ ipcMain }) => {
+		globalThis.__chatAsked = 0;
+		ipcMain._invokeHandlers.set("namzu:openOverview", async () => {
+			globalThis.__chatAsked++;
+			throw new Error("no chat now");
+		});
+	});
+	await settingsArrive(w);
+	await expect.poll(() => w.app.evaluate(() => globalThis.__chatAsked), { timeout: T }).toBe(1);
+	await staysEmpty(w, front);
+	await expect(box(w)).toBeFocused();
+	await w.page.keyboard.type("first words");
+	await pressEnter(w);
+	await staysInFront(w);
+}, { setting: ON, allow: [...ALLOWED, { source: "main", pattern: /Error occurred in handler for 'namzu:openOverview': Error: no chat now/, reason: "The flow refuses the project's chat itself." }] });
+
+flow("a project just opened does not take the cursor from the pane written in when it turns out to have a chat", async (w) => {
+	await pressName(w);
+	await opened(w);
+	const front = await ownerOf(w);
+	await w.page.getByRole("button", { name: "New conversation tab" }).first().click({ button: "right" });
+	await w.page.getByRole("menuitem", { name: "New conversation to the right" }).click();
+	const boxOf = (n) => w.page.locator(".workspace-canvas-pane").nth(n).locator("textarea");
+	await expect(boxOf(1)).toBeEditable({ timeout: T });
+	await boxOf(1).click();
+	await w.page.keyboard.type("one ");
+	await settingsArrive(w);
+	await w.page.keyboard.type("two");
+	await staysEmpty(w, front, boxOf(0));
+	await expect(boxOf(1)).toHaveValue("one two");
+	await expect(boxOf(1)).toBeFocused();
+}, { setting: ON, tabs: "shown" });
+
+flow("the chat a project turns out to have leaves no tab behind for the empty conversation it opened on", async (w) => {
+	const strip = w.page.getByRole("tablist", { name: "Conversation tabs" }).getByRole("tab");
+	const before = await strip.count();
+	await pressName(w);
+	await opened(w);
+	await expect(strip).toHaveCount(before + 1);
+	await settingsArrive(w);
+	await expect(projectChat(w)).toBeVisible({ timeout: T });
+	await expect(strip).toHaveCount(before + 1, { timeout: T });
+	await expect(strip.filter({ hasText: "New conversation" })).toHaveCount(0);
+}, { setting: ON, tabs: "shown" });
+
+flow("keys are free again when a project pressed behind a terminal turns out to have no chat to open", async (w) => {
+	await settingsArrive(w);
+	await w.page.getByRole("button", { name: "New terminal tab" }).click();
+	await expect(w.page.locator("section.terminal-pane")).toBeVisible({ timeout: T });
+	await w.app.evaluate(({ ipcMain }) => {
+		globalThis.__chatAsked = 0;
+		ipcMain._invokeHandlers.set("namzu:openOverview", async () => {
+			globalThis.__chatAsked++;
+			throw new Error("no chat now");
+		});
+	});
+	await pressName(w);
+	await expect.poll(() => w.app.evaluate(() => globalThis.__chatAsked), { timeout: T }).toBe(1);
+	// What is pressed now has nowhere to go, and the button that was pressed has it.
+	const taken = () =>
+		w.page.evaluate(() => {
+			const key = new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true });
+			return !document.activeElement.dispatchEvent(key);
+		});
+	await expect.poll(taken, { timeout: 5000 }).toBe(false);
+}, { setting: ON, tabs: "shown", allow: [...ALLOWED, { source: "main", pattern: /Error occurred in handler for 'namzu:openOverview': Error: no chat now/, reason: "The flow refuses the project's chat itself." }] });

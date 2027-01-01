@@ -33,6 +33,37 @@ export async function loadHostPty(loader?: HostPtyLoader): Promise<HostPtyModule
 export const jobPtyLoader = importHostPty as unknown as PtyLoader
 
 /**
+ * What the Windows binding still holds once a terminal's program has ended by itself. It lets go
+ * only in `kill()`, which can no longer close an ended terminal's console and goes looking for the
+ * processes of one that is gone, so the two are let go of here, each by itself. Another system's
+ * terminal has neither.
+ */
+interface WindowsHold {
+	readonly _agent?: {
+		readonly inSocket?: { destroy(): void }
+		readonly _conoutSocketWorker?: { dispose(): void }
+	}
+}
+
+/**
+ * The thread that reads the terminal's output. For a program whose exit has been reported: by then
+ * all it printed has arrived.
+ */
+export function endOutputReader(pty: HostPty): void {
+	;(pty as HostPty & WindowsHold)._agent?._conoutSocketWorker?.dispose()
+}
+
+/**
+ * The terminal's input. The console host Windows ships stays, a process to each ended terminal.
+ * Closing this ends whatever is still running on that console, and lets the host leave where it
+ * does once its input closes (Windows Server 2025; 2022 keeps it): so it is for a terminal the
+ * person closes, not for one that has only ended or that the host forgets by itself.
+ */
+export function closeConsoleInput(pty: HostPty): void {
+	;(pty as HostPty & WindowsHold)._agent?.inSocket?.destroy()
+}
+
+/**
  * Stop the binding's Windows kill path from printing to this process's stderr.
  *
  * Killing a console session forks a helper that lists the console's processes, and

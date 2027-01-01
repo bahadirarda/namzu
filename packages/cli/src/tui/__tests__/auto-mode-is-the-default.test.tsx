@@ -145,12 +145,12 @@ vi.mock('../agent.js', async (importOriginal) => {
 	}
 })
 
+const { App } = await import('../App.js')
 const {
-	App,
 	AUTO_MODE_DEFAULT_LEFT_NOTICE,
 	AUTO_MODE_DEFAULT_STOPPED_NOTICE,
 	AUTO_MODE_STOPPED_NOTICE,
-} = await import('../App.js')
+} = await import('../app-pickers.js')
 
 const base: TuiContext = {
 	cwd: process.cwd(),
