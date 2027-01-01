@@ -19,6 +19,8 @@ const confirmedAt = new Date(now.getTime() - 2 * 24 * 3_600_000)
 const endedAt = new Date(now.getTime() - 3_600_000).toISOString()
 const startedAt = new Date(now.getTime() - 3_600_000 - 90_000).toISOString()
 const id = '01920000-0000-7000-8000-0000000000a1'
+// Once a year, half a year from now: on no day of the year does the task itself become due.
+const awayMonth = ((now.getUTCMonth() + 6) % 12) + 1
 
 const built = buildJob(
 	{
@@ -26,7 +28,7 @@ const built = buildJob(
 		createdBy: { surface: 'cli' as const },
 		name: 'morning-brief',
 		prompt: 'Write the morning brief.',
-		when: '0 9 1 1 *',
+		when: `0 9 1 ${awayMonth} *`,
 		tz: 'UTC',
 		model: 'deepseek/deepseek-chat',
 		permissions: { preset: 'read-only' },
