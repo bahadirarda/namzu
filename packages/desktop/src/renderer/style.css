@@ -76,6 +76,21 @@ body,
 	   transcript, sidebar and panels own their own scroll containers. */
 	overflow: clip;
 }
+/* What the window shows until the app has drawn: the sidebar's place and the main region, in the colours they
+   keep. The app's first drawing goes into the element, which is then no longer empty. */
+.start-frame:empty {
+	background: var(--background);
+}
+@media not all and (max-width: 767px) {
+	:root:not([data-start-sidebar="off"]) .start-frame:empty::before {
+		content: "";
+		display: block;
+		width: 288px;
+		height: 100%;
+		background: var(--sidebar);
+		border-right: 1px solid var(--sidebar-border);
+	}
+}
 body {
 	/* Text that sets no size of its own reads at the interface size, never at the 16px root. */
 	font-family: var(--font-sans);

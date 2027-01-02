@@ -9,7 +9,8 @@ import {
 } from './folder-fingerprint.js'
 
 const FILE_VERSION = 1
-const MAX_FILE_BYTES = 4 * 1024 * 1024
+/** Above what this app writes: a file that is not read back leaves every folder trusted as it then is. */
+const MAX_FILE_BYTES = 64 * 1024 * 1024
 const MAX_FOLDERS = 500
 
 export interface TrustedFolderRecord extends FolderFingerprint {

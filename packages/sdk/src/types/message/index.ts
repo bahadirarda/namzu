@@ -640,6 +640,12 @@ export interface AssistantMessageSource extends ProviderRoute {
 	 * native replay from matching names alone.
 	 */
 	readonly replayState?: unknown
+	/**
+	 * Set on the first reply kept after this route refused the thinking of the messages before
+	 * this one, because the conversation had changed under it. The SDK leaves that thinking out
+	 * of later requests to the same provider and model; the stored messages keep it.
+	 */
+	readonly droppedEarlierThinking?: boolean
 }
 
 /**

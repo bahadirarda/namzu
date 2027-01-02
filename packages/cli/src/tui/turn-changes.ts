@@ -24,6 +24,7 @@ import {
 	type ChangedFile,
 	DIFF_FILE_BYTES,
 	DIFF_TOTAL_BYTES,
+	REFUSED_NOTICE,
 	fileTooLargeNotice,
 	isBinary,
 	lineEndingsTag,
@@ -119,7 +120,8 @@ async function turnFile(
 		tags: before === null ? ['new'] : after === null && !file.pending ? ['deleted'] : [],
 		hunks: [],
 	}
-	if (file.pending) return { ...base, tags: [], notice: 'Still being written; open /diff again.' }
+	if (file.pending)
+		return { ...base, tags: [], notice: 'Still being written; its lines are not here yet.' }
 	const size = Math.max(before?.size ?? 0, after?.size ?? 0)
 	if (before?.stored === false || after?.stored === false || size > DIFF_FILE_BYTES) {
 		return {
@@ -241,12 +243,14 @@ export async function turnChanges(
 	latestReply?: () => Promise<string | undefined>,
 	/** Aborts when nobody is waiting for the answer any more. */
 	signal?: AbortSignal,
+	/** A reason against reading a file, by its path in the project folder; its lines stay out. */
+	mayRead?: (path: string) => string | null,
 ): Promise<ChangeSet> {
 	if (!store) {
 		return {
 			kind: 'unavailable',
 			reason:
-				'File changes are not being saved in this conversation, so what a reply changed cannot be shown. /diff shows the working tree.',
+				'File changes are not being saved in this conversation, so what a reply changed cannot be shown.',
 		}
 	}
 	try {
@@ -261,7 +265,7 @@ export async function turnChanges(
 				empty:
 					asked === undefined
 						? 'No reply in this conversation has changed a file yet.'
-						: 'The latest reply recorded no file changes. /diff shows the working tree.',
+						: 'The latest reply recorded no file changes.',
 			}
 		}
 		const of = turn.label ? `the reply to “${printablePath(turn.label)}”` : 'the latest change'
@@ -286,7 +290,11 @@ export async function turnChanges(
 		try {
 			for (const file of turn.files) {
 				signal?.throwIfAborted()
-				files.push(await turnFile(file, budget, comparing))
+				files.push(
+					mayRead?.(file.rel)
+						? { path: printablePath(file.rel), tags: [], hunks: [], notice: REFUSED_NOTICE }
+						: await turnFile(file, budget, comparing),
+				)
 			}
 		} finally {
 			await comparing.close()

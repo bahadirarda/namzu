@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises'
+
 /** How many projects start their runtime at the same time while the app opens. */
 export const RESTORE_CONCURRENCY = 3
 
@@ -18,6 +20,26 @@ export interface RestoreOptions {
 	/** Runs for every path that was started, whether it opened or not. */
 	settle: (path: string) => void
 	failed: (error: unknown) => void
+}
+
+/**
+ * Looks which of these folders are gone, so that a start says so before its first frame is drawn
+ * and not when the turn of the folder comes. One after another: a drive that does not answer holds
+ * one look, and its folder is left to the restore.
+ */
+export async function lookForGone(
+	paths: readonly string[],
+	gone: (path: string) => void,
+	stopped: () => boolean,
+): Promise<void> {
+	for (const path of paths) {
+		const code = await stat(path).then(
+			() => undefined,
+			(error: NodeJS.ErrnoException) => error.code,
+		)
+		if (stopped()) return
+		if (code === 'ENOENT' || code === 'ENOTDIR') gone(path)
+	}
 }
 
 /**

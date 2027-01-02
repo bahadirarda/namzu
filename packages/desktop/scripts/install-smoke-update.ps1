@@ -35,6 +35,10 @@
 #                      (-OldInstaller) runs with its background service on, the app is quit (the service stays,
 #                      so the install is stuck), then the NEW installer is run by hand; the new version runs,
 #                      the background service is back, and no process of the old version is left
+#   manual-installer-over
+#                      the newest PUBLISHED versioned release (-OldInstaller) is open when the NEW installer is
+#                      run by hand: both versions are there and the published one is the previous one; then the
+#                      app updates itself to the next version, and after a good start the published one is removed
 #   migrate-swap       from a published installer of the FLAT layout (Desktop 0.8.50 or older; the feed's newest
 #                      one is a layout install now, so pass a flat one as -OldInstaller or the scenario says it
 #                      cannot run and exits 3): the new installer stages its copy
@@ -50,7 +54,7 @@
 param(
 	[Parameter(Mandatory = $true)][string]$NewInstaller,
 	[Parameter(Mandatory = $true)][string]$Out,
-	[ValidateSet('fresh', 'background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'cleanup', 'uninstall', 'holder-service', 'holder-job', 'holder-service-published', 'older-stuck-then-plain-start', 'manual-installer-over-stuck', 'migrate-swap', 'migrate-installer', 'migrate-unfinished')][string]$Scenario = 'fresh',
+	[ValidateSet('fresh', 'background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'cleanup', 'uninstall', 'holder-service', 'holder-job', 'holder-service-published', 'older-stuck-then-plain-start', 'manual-installer-over-stuck', 'manual-installer-over', 'migrate-swap', 'migrate-installer', 'migrate-unfinished')][string]$Scenario = 'fresh',
 	# The previous release's installer: a flat layout one for the migrate scenarios, a versioned one for the holder and manual ones.
 	[string]$OldInstaller = '',
 	# latest.json and Namzu-app-<next>.zip of the next version.
@@ -414,8 +418,8 @@ try {
 	if (@(Get-Process -Name 'Namzu', 'Namzu-app' -ErrorAction SilentlyContinue).Count -gt 0) { throw 'a Namzu process is already running on this machine; the smoke needs a clean one' }
 	Log ('scenario {0}: new {1}, next {2}, old {3}' -f $Scenario, $newVersion, $nextVersion, $oldVersion)
 	$migrate = $Scenario -like 'migrate-*'
-	$needsNext = $Scenario -in @('background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'holder-service', 'holder-job', 'holder-service-published', 'older-stuck-then-plain-start')
-	if ($Scenario -in @('holder-service-published', 'older-stuck-then-plain-start') -and -not $OldInstaller) { throw 'this scenario needs -OldInstaller' }
+	$needsNext = $Scenario -in @('background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'holder-service', 'holder-job', 'holder-service-published', 'older-stuck-then-plain-start', 'manual-installer-over')
+	if ($Scenario -in @('holder-service-published', 'older-stuck-then-plain-start', 'manual-installer-over') -and -not $OldInstaller) { throw 'this scenario needs -OldInstaller' }
 	if ($needsNext -and -not $nextVersion) { throw 'this scenario needs -NextDir with latest.json and the next archive' }
 	if ($migrate -and -not $OldInstaller) { throw 'this scenario needs -OldInstaller' }
 
@@ -548,6 +552,41 @@ try {
 		Check ($left.Count -eq 0) ('processes of the old version are left: ' + (($left | ForEach-Object { $_.ProcessId }) -join ', '))
 		Check-Data $data 'by the manual install'
 		Summary ('manual-installer-over-stuck: ' + $oldVersion + ' with a stuck service -> ' + $newVersion + ' by the installer, service back, nothing left behind')
+		Stop-InstallProcesses
+	}
+	elseif ($Scenario -eq 'manual-installer-over') {
+		if ([Version]$oldVersion -ge [Version]$newVersion) { throw ('SKIP: ' + $oldVersion + ' is not older than the installer under test ' + $newVersion + ', so there is no previous version to keep') }
+		Install-With (Resolve-Path -LiteralPath $OldInstaller).Path @('/S') 'the published installer'
+		$installed = $true
+		Check (Test-Path -LiteralPath $pointerFile) 'the published release is not a versioned install (no current.json); this scenario needs one'
+		Seed-Data
+		[void](Start-And-Wait $oldVersion $Work 'the published version')
+		$data = Get-DataHashes
+		# By hand, with the app open: the installer ends it and installs beside it.
+		Install-With $NewInstaller @('/S') 'the new installer, by hand, with the app open'
+		Check-Layout $newVersion 'after the manual install'
+		Check ((Get-DisplayVersion) -eq $newVersion) ('the uninstall entry says "' + (Get-DisplayVersion) + '", expected ' + $newVersion)
+		$pointer = Read-Pointer
+		Check ($pointer.previous -eq $oldVersion) ('previous is "' + $pointer.previous + '", expected ' + $oldVersion)
+		Check (Test-Path -LiteralPath (App-Exe $oldVersion)) 'the version that ran was removed by the installer'
+		Check (@(Get-AppsOf $oldVersion).Count -eq 0) 'an app of the old version is still running'
+		Check (@(Get-ChildItem -LiteralPath (Split-Path -Parent $installDir) -Directory -Filter ((Split-Path -Leaf $installDir) + '.*')).Count -eq 0) 'the install left a folder beside the install folder'
+		Check-Data $data 'by the manual install'
+		# The app's own update from there leaves two versions, as it always does.
+		Start-Feed (Prepare-Feed 'good')
+		[void](Start-And-Wait $newVersion $Work 'the version installed by hand')
+		Check (Wait-Until { (Read-Pointer).state -eq 'ok' } 120) 'the version installed by hand was not marked good'
+		Check (Wait-Staged $nextVersion) ('the next version ' + $nextVersion + ' was not staged within ' + $StageTimeoutSec + ' s')
+		Restart-To-Update $newVersion $nextVersion
+		Check-Layout $nextVersion 'after the update'
+		Check ((Read-Pointer).previous -eq $newVersion) ('previous is "' + (Read-Pointer).previous + '", expected ' + $newVersion)
+		Check (Wait-Until { (Read-Pointer).state -eq 'ok' } 120) 'the next version was not marked good'
+		Stop-InstallProcesses
+		[void](Start-And-Wait $nextVersion $Work 'the start after the update')
+		Check (Wait-Until { -not (Test-Path -LiteralPath (App-Dir $oldVersion)) } 90) ('app-' + $oldVersion + ' was not removed after a good start')
+		Check (Test-Path -LiteralPath (App-Exe $newVersion)) 'the previous version was removed'
+		Check-Data $data 'by the update'
+		Summary ('manual-installer-over: ' + $oldVersion + ' -> ' + $newVersion + ' by the installer, kept; -> ' + $nextVersion + ' by the app, two versions left')
 		Stop-InstallProcesses
 	}
 	elseif ($Scenario -eq 'holder-service-published') {

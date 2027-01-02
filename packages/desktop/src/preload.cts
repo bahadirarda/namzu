@@ -403,6 +403,7 @@ const api: DesktopApi = {
 	selectHarness: (id, engine) => invoke('selectHarness', id, engine),
 	openConversation: (project, id) => invoke('openConversation', project, id),
 	firstRead: (project, id) => invoke('firstRead', project, id),
+	readAhead: (project, id) => invoke('readAhead', project, id),
 	readyConversation: (project, id) => invoke('readyConversation', project, id),
 	rereadScheduledConversation: (project, id, waiting) =>
 		invoke('rereadScheduledConversation', project, id, waiting),

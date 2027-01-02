@@ -273,6 +273,16 @@ describe('sidebar seed', () => {
 		expect(sidebarSeed()?.collapsedSections).toEqual([])
 		expect(sidebarSeed()?.projects).toHaveLength(1)
 	})
+	it('has the pins, the marks, the icons and the projects put away from the first frame', () => {
+		const marks = {
+			projectPins: ['/work/a'],
+			archivedProjects: ['p2'],
+			projectIcons: { p1: { name: 'book' as const, color: 'blue' as const } },
+			unread: { ids: ['c1'], sequence: 4 },
+		}
+		adoptBoot({ ...boot(true), ...marks })
+		expect(sidebarSeed()).toMatchObject(marks)
+	})
 	it('is absent when main did not answer', () => {
 		adoptBoot(undefined)
 		expect(sidebarSeed()).toBeUndefined()

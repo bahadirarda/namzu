@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -232,6 +232,23 @@ it('keeps a project whose folder is gone, marked as missing, instead of dropping
 	// It is not a connection: projects.json must be told separately to keep it.
 	expect(owner.listProjects()).toEqual([])
 	expect(owner.missingProjectPaths()).toEqual([path])
+})
+
+it('opens a project that was said to be gone once its turn comes and its folder is back', async () => {
+	const { owner, path } = await setup()
+	await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+	owner.expectProjects([path])
+	owner.settleExpectedProject(path)
+	// Said before the restore has come to it: what its row offers is not refused.
+	expect(owner.missingProject('project')).toMatchObject({ path })
+	mkdirSync(path)
+	await owner.openProject(path)
+	owner.settleExpectedProject(path)
+	const [listed, ...others] = owner.projectsForWindow()
+	expect(others).toEqual([])
+	expect(listed).toMatchObject({ id: 'project', status: 'ready' })
+	expect(listed?.missing).toBeUndefined()
+	expect(owner.missingProject('project')).toBeUndefined()
 })
 
 it('gives a located folder the missing project\u2019s id, so its conversations come along', async () => {

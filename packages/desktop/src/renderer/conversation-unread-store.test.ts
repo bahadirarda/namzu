@@ -77,3 +77,17 @@ it('stops listening and forgets when the last listener leaves', async () => {
 	expect(stop).toHaveBeenCalled()
 	expect([...store.snapshot()]).toEqual([])
 })
+
+it('starts from the marks the page was handed, and draws nothing again for the same answer', async () => {
+	const api = {
+		conversationUnread: async () => ({ ids: ['a'], sequence: 3 }),
+		onEvent: () => () => {},
+	}
+	const store = new ConversationUnreadStore(api, { ids: ['a'], sequence: 3 })
+	expect([...store.snapshot()]).toEqual(['a'])
+	const changes = vi.fn()
+	store.subscribe(changes)
+	await flush()
+	expect(changes).not.toHaveBeenCalled()
+	expect([...store.snapshot()]).toEqual(['a'])
+})

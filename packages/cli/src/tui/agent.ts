@@ -308,7 +308,7 @@ import {
 	compactSessionRange,
 	computerUseUnavailableReason,
 	createBrowserTools,
-	createComputerUseTool,
+	type createComputerUseTool,
 	createFileReadTracker,
 	createMemoryPromoter,
 	createMemoryRecallStep,
@@ -6004,6 +6004,7 @@ export async function createAgentSession(
 		// every call is refused, and its schema is about 900 tokens on every
 		// request. `readyWhen` suspends it; the provider is fixed for this
 		// session object, so the refusal cannot lift.
+		const { createComputerUseTool } = await import('../integrations/computer-use/tool.js')
 		toolsets.push(
 			readyWhen(
 				toolset('computer-use', [
@@ -6027,6 +6028,7 @@ export async function createAgentSession(
 			const publishedSessions = new Set<string>()
 			const trailSessionId = scope.sessionId
 			const computerUse = await import('@namzu/computer-use')
+			const { createComputerUseTool } = await import('../integrations/computer-use/tool.js')
 			abortSignal.throwIfAborted()
 			const candidate = new computerUse.SubprocessComputerUseHost({
 				...(panel
@@ -6320,6 +6322,7 @@ export async function createAgentSession(
 		): Promise<ComputerUseStandby | undefined> => {
 			try {
 				const { planComputerUseHost } = await import('@namzu/computer-use')
+				const { createComputerUseTool } = await import('../integrations/computer-use/tool.js')
 				const host = await planComputerUseHost()
 				const advisor = createPickAdvisor(decisionPoints)
 				const standby = createComputerUseStandby({

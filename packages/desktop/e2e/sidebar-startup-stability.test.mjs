@@ -301,6 +301,183 @@ test("the sidebar's first frame is its final layout, on a second launch, a reloa
 	}
 });
 
+/** The answers named here reach the page only after the sidebar has been drawn, however fast the machine is. */
+function answerAfterFirstFrame(w, names) {
+	const preload = join(freezeApp(w.root), "dist/preload.cjs");
+	const source = readFileSync(preload, "utf8");
+	const call = "electron_1.ipcRenderer.invoke(`namzu:${name}`, ...args)";
+	assert.ok(source.includes(call), "the preload still has the invoke the test replaces");
+	writeFileSync(
+		preload,
+		source.replace(
+			call,
+			`(${JSON.stringify(names)}.includes(name)
+				? new Promise((drawn) => {
+						const look = () =>
+							document.querySelector("#namzu-sidebar [data-sidebar-key]")
+								? requestAnimationFrame(() => requestAnimationFrame(drawn))
+								: requestAnimationFrame(look);
+						look();
+					}).then(() => ${call})
+				: ${call})`,
+		),
+	);
+}
+
+const settingsOf = (w, change) => {
+	const file = join(w.userData, "desktop-settings.json");
+	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...change }));
+};
+
+// Everything that has a say in where a row stands: pins, marks, icons, a project put away, a folder that is
+// gone, a conversation in front too old to be among the first five, and a page that is zoomed.
+test("what was there at the last quit stands from the first frame where it stays", {
+	timeout: 900000,
+}, async () => {
+	const w = await createWorld({ rules: CHATS });
+	const gates = join(w.root, "gates");
+	mkdirSync(gates, { recursive: true });
+	instrument(w);
+	let failed = true;
+	try {
+		await launch(w);
+		const another = async (text) => {
+			await w.page.getByRole("button", { name: "New conversation tab" }).click();
+			await say(w, text);
+		};
+		const gone = await addProject(w, "gone");
+		for (const name of ["delta", "beta"]) await addProject(w, name);
+		await another("chat beta one");
+		await addProject(w, "alpha");
+		for (const number of ["one", "two", "three", "four", "five", "six", "seven"])
+			await another(`chat alpha ${number}`);
+		await addProject(w, "gamma");
+		const idOf = Object.fromEntries((await listedProjects(w)).map(([id, , name]) => [name, id]));
+		// The oldest one of alpha is left in front.
+		const alpha = w.page.locator(`[data-project-group="${idOf.alpha}"]`);
+		await alpha.getByRole("button", { name: "Show more alpha conversations" }).click();
+		await alpha.getByRole("button", { name: "chat alpha one", exact: true }).click();
+		await expect(alpha.locator('[aria-current="page"]')).toHaveText("chat alpha one", { timeout: T });
+		await expect.poll(() => savedPicture(w)?.conversations.filter((row) => !row.overview).length).toBe(8);
+		const chatOf = Object.fromEntries(savedPicture(w).conversations.map((row) => [row.title, row.id]));
+		await w.page.evaluate(
+			async ([ids, unread]) => {
+				await window.namzu.setProjectPinned(ids.gamma, true);
+				await window.namzu.updateProjectSettings(ids.beta, { icon: { name: "book", color: "blue" } });
+				await window.namzu.updateProjectSettings(ids.delta, { archived: true });
+				await window.namzu.setConversationUnread(unread, true);
+			},
+			[idOf, chatOf["chat beta one"]],
+		);
+		await w.app.close();
+
+		// The folder of one is taken away while the app is closed.
+		rmSync(gone, { recursive: true, force: true });
+		// The picture is without the conversation in front, as one that was written before it came to the
+		// front; the saved tab still says what it is.
+		const front = chatOf["chat alpha one"];
+		const picture = savedPicture(w);
+		writeFileSync(
+			join(w.userData, "sidebar-snapshot.json"),
+			JSON.stringify({
+				...picture,
+				conversations: picture.conversations.filter((row) => row.id !== front),
+				olderProjects: ["a-project-removed-long-ago"],
+			}),
+		);
+		settingsOf(w, { appZoom: 125 });
+		answerAfterFirstFrame(w, [
+			"projectPins",
+			"archivedProjects",
+			"projectSettings",
+			"conversationUnread",
+			"olderConversations",
+		]);
+		await relaunch(w);
+		await expect(w.page.locator("#namzu-sidebar")).toHaveAttribute("data-start-settled", "true", {
+			timeout: T,
+		});
+		await expect(w.page.locator(".transcript").getByText("Reply.", { exact: true })).toBeVisible({
+			timeout: T,
+		});
+		const list = await frames(w);
+		recorder(w)("left standing", list);
+		noBanner("left standing", list);
+		assert.deepEqual([...new Set(list.map((frame) => frame.zoom))], [1.25], "the page is never drawn unzoomed");
+		const shown = withRows(list);
+		const first = shown[0].places;
+		const inFront = first[`project:${idOf.alpha} conversation:${front}`];
+		assert.ok(inFront, "the conversation in front has its row on the first frame");
+		assert.equal(JSON.parse(inFront[2])[2], true, "and is marked as the one in front");
+		assert.equal(`root project:${idOf.delta}` in first, false, "a project put away is never drawn");
+		assert.match(
+			first[`root project:${idOf.gone}`][2],
+			/Folder not found/,
+			"a folder that is gone is said to be so from the first frame",
+		);
+		for (const frame of shown) {
+			assert.deepEqual(frame.places, first, `nothing in the sidebar has changed at t=${frame.t}`);
+			assert.equal(frame.new, false, `New conversation is not marked at t=${frame.t}`);
+		}
+		assert.deepEqual(await w.page.evaluate(() => window.__sidebarTravels), [], "nothing travelled");
+		await expect.poll(() => savedPicture(w).olderProjects, { timeout: T }).toBeUndefined();
+
+		// The zoom is set back, and the page then loads anew in the window that was made with the other one.
+		await w.page.evaluate(() => window.namzu.setSettings({ appZoom: 100 }));
+		await expect.poll(() => w.page.evaluate(() => devicePixelRatio), { timeout: T }).toBe(1);
+		await w.page.reload();
+		await expect(w.page.locator("#namzu-sidebar")).toHaveAttribute("data-start-settled", "true", {
+			timeout: T,
+		});
+		assert.deepEqual(
+			[...new Set((await frames(w)).map((frame) => frame.zoom))],
+			[1],
+			"a page that loads anew is never drawn at the zoom the window was made with",
+		);
+		await w.app.close();
+
+		// A folder that never answers does not keep the picture as old as its last answer. The folder that
+		// was gone is back, and its project, which has not answered either, is an ordinary one.
+		mkdirSync(join(gone, ".git"), { recursive: true });
+		w.env = { NAMZU_E2E_GATE_DIR: gates };
+		writeFileSync(join(gates, "beta.connect.hold"), "");
+		writeFileSync(join(gates, "gone.connect.hold"), "");
+		await relaunch(w);
+		await untilFiles(gates, (files) => files.includes("gone.connect.held"));
+		await expect(w.page.getByRole("button", { name: "Open gone", exact: true })).toBeVisible({
+			timeout: T,
+		});
+		for (const frame of withRows(await frames(w)))
+			assert.doesNotMatch(
+				frame.places[`root project:${idOf.gone}`][2],
+				/Folder not found/,
+				`a folder that is back is not called gone at t=${frame.t}`,
+			);
+		await expect(w.page.locator(".transcript").getByText("Reply.", { exact: true })).toBeVisible({
+			timeout: T,
+		});
+		await another("chat alpha eight");
+		await expect
+			.poll(() => savedPicture(w).conversations.map((row) => row.title), { timeout: T })
+			.toEqual(expect.arrayContaining(["chat alpha eight", "chat beta one"]));
+		await expect(w.page.locator("#namzu-sidebar")).toHaveAttribute("data-start-settled", "false");
+		await w.app.close();
+
+		// With no picture at all, a folder that never answers does not hide what the others have listed.
+		rmSync(join(w.userData, "sidebar-snapshot.json"));
+		await relaunch(w);
+		await expect(
+			w.page.locator(`[data-project-group="${idOf.alpha}"] .conversation-row-title`),
+		).toContainText(["chat alpha eight", "chat alpha seven"], { timeout: T });
+		await expect(w.page.locator("#namzu-sidebar")).toHaveAttribute("data-start-settled", "false");
+		for (const name of ["beta", "gone"]) rmSync(join(gates, `${name}.connect.hold`));
+		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
 // A fresh profile has no picture: it keeps its placeholders, and nothing is invented.
 test("a fresh profile starts from its placeholders", { timeout: 300000 }, async () => {
 	const w = await createWorld({ rules: CHATS });

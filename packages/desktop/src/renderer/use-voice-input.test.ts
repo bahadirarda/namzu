@@ -86,12 +86,18 @@ function setup(options: { microphone?: 'ok' | 'denied'; way?: 'dictate' | 'hands
 	const box: string[] = []
 	/** Whether the box still has words in it. */
 	const held = { words: true }
+	/** The place the box a dictation writes in has gone to. */
+	const moved = { to: '' }
 	const controller = new VoiceInputController(
 		api as unknown as VoiceInputRendererApi,
 		{
 			sent: (id) => sent.push(id),
 			replyStopped: (id) => stopped.push(id),
-			dictating: (owner) => box.push(`began ${owner}`),
+			dictating: (owner) => {
+				box.push(`began ${owner}`)
+				return undefined
+			},
+			goesOn: (_owner, place) => place === moved.to,
 			words: (owner, text) => box.push(`${owner}: ${text}`),
 			cancelled: (owner) => box.push(`cancelled ${owner}`),
 			cleaned: (owner, text) => box.push(`${owner} tidied: ${text}`),
@@ -116,6 +122,7 @@ function setup(options: { microphone?: 'ok' | 'denied'; way?: 'dictate' | 'hands
 		stopped,
 		box,
 		held,
+		moved,
 		disconnect,
 		settle,
 		environment,
@@ -364,6 +371,36 @@ describe('dictating into the message box', () => {
 		expect(controller.getSnapshot().phase).toBe('off')
 		expect(api.voiceInputStop).toHaveBeenCalledOnce()
 		expect(told).toEqual([`began ${box}`])
+	})
+
+	it('goes on where its box went, and stops at any other', async () => {
+		const { controller, api, moved, settle } = setup({ way: 'dictate' })
+		controller.setOwner('home')
+		await settle()
+		controller.toggle()
+		await settle()
+		moved.to = 's1'
+		controller.setOwner('s1')
+		expect(controller.getSnapshot().phase).toBe('listening')
+		expect(api.voiceInputStop).not.toHaveBeenCalled()
+		controller.setOwner('s2')
+		expect(controller.getSnapshot().phase).toBe('off')
+		expect(api.voiceInputStop).toHaveBeenCalledOnce()
+	})
+
+	it('hands-free stops with its conversation, wherever the box of it went', async () => {
+		const { controller, api, moved, track, settle } = setup()
+		controller.setOwner('s1')
+		await settle()
+		controller.toggle()
+		await settle()
+		expect(controller.getSnapshot().phase).toBe('listening')
+		// An earlier dictation wrote in this box, and the box went along to another place.
+		moved.to = 'home'
+		controller.setOwner('home', false)
+		expect(controller.getSnapshot().phase).toBe('off')
+		expect(track.stop).toHaveBeenCalled()
+		expect(api.voiceInputStop).toHaveBeenCalledOnce()
 	})
 
 	it('the other way, picked beside the microphone, is remembered and used', async () => {

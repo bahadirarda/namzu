@@ -3,6 +3,7 @@
 // new one waits without a word and then opens its own window with the file it was given. One that gets
 // no word from a running Namzu asks whether to end it.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -71,6 +72,19 @@ const failNextQuit = (app) =>
 			throw new Error("made to fail");
 		};
 	});
+
+/** The running Namzus of this world, and the helpers that wait for one to end to start it again. */
+const namzusOf = (world) =>
+	process.platform === "win32"
+		? []
+		: execFileSync("ps", ["-A", "-ww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
+				.split("\n")
+				.filter((line) => line.includes(`--user-data-dir=${world.userData}`) && /--type=relauncher|^(?!.*--type=)/.test(line));
+
+/** After a flow that failed, a Namzu nobody drives may have come back. */
+const endNamzus = (world) => {
+	for (const line of namzusOf(world)) process.kill(Number.parseInt(line, 10), "SIGKILL");
+};
 
 /** What the watched starts of this world did, and the way to wait for one of those lines. */
 function watched(world) {
@@ -298,6 +312,58 @@ test("after a quit that failed, the next one asks about unsaved work again", { t
 		});
 		failed = false;
 	} finally {
+		await dispose(world, { failed });
+	}
+});
+
+test("a restart whose quit failed does not come after a later quit", { timeout: 300000 }, async () => {
+	const world = await createWorld({ env: { NAMZU_NETWORK: "off" } });
+	let failed = true;
+	try {
+		const { app, page } = await open(world);
+		await failNextQuit(app);
+		await app.evaluate(({ dialog }) => {
+			globalThis.__box = new Promise((shown) => {
+				dialog.showErrorBox = (title) => shown(title);
+			});
+		});
+		await page.evaluate(() => window.namzu.restartApp());
+		assert.equal(await app.evaluate(() => globalThis.__box), "Namzu couldn’t close cleanly");
+		// A helper that waits cannot be called off: whatever ends this Namzu would start the next.
+		assert.deepEqual(namzusOf(world).filter((line) => line.includes("--type=relauncher")), []);
+
+		const ended = once(app.process(), "exit");
+		await app.evaluate(({ app }) => void setImmediate(() => app.quit()));
+		assert.equal((await ended)[0], 0);
+		assert.deepEqual(namzusOf(world), []);
+		failed = false;
+	} finally {
+		if (failed) endNamzus(world);
+		await dispose(world, { failed });
+	}
+});
+
+test("a restart asked for in the app brings Namzu back once", { timeout: 300000 }, async () => {
+	const world = await createWorld({ env: { NAMZU_NETWORK: "off" } });
+	let failed = true;
+	try {
+		const starts = watched(world);
+		const { app, page } = await open(world);
+		const child = app.process();
+		const ended = once(child, "exit");
+		// Pressed twice.
+		await page.evaluate(() => {
+			void window.namzu.restartApp();
+			void window.namzu.restartApp();
+		});
+		assert.equal((await ended)[0], 0);
+		const { window: next } = await starts.line((line) => line.window && line.window !== child.pid);
+		assert.deepEqual(namzusOf(world).map((line) => Number.parseInt(line, 10)), [next]);
+		process.kill(next, "SIGTERM");
+		await expect.poll(() => namzusOf(world), { timeout: 60000 }).toEqual([]);
+		failed = false;
+	} finally {
+		if (failed) endNamzus(world);
 		await dispose(world, { failed });
 	}
 });

@@ -81,8 +81,10 @@ export interface VoiceInputCallbacks {
 	sent?(sessionId: string): void
 	/** A stop word ended the reply, so it must not be read aloud. */
 	replyStopped?(sessionId: string): void
-	/** A dictation began in the box of this place. */
-	dictating?(owner: string): void
+	/** A dictation began in the box of this place; answers the name to listen under, where another. */
+	dictating?(owner: string): string | undefined
+	/** Whether the take listening under `owner` now writes into the box of `place`. */
+	goesOn?(owner: string, place: string): boolean
 	/** One finished piece of it, to be written into that box. */
 	words?(owner: string, text: string): void
 	/** The whole of it, tidied, to take the place of what was written. */
@@ -200,6 +202,11 @@ export class VoiceInputController {
 		this.conversation = conversation
 		if (sessionId === this.sessionId) return
 		this.sessionId = sessionId
+		// The box a dictation writes in has come on screen under its name, as a project's chat does when
+		// it opens. Hands-free sends to one conversation and stays with it.
+		const { active } = this
+		if (active?.dictating && sessionId && this.callbacks.goesOn?.(active.sessionId, sessionId))
+			return
 		if (this.snapshot.phase !== 'off' || this.snapshot.notice) {
 			this.teardown(true)
 			this.update({ phase: 'off', notice: undefined })
@@ -271,9 +278,9 @@ export class VoiceInputController {
 			if (active.way === 'hands-free' && !this.conversation) return this.teardown(false)
 			if (active.way === 'dictate') {
 				active.dictating = true
-				this.callbacks.dictating?.(sessionId)
+				active.sessionId = this.callbacks.dictating?.(sessionId) || sessionId
 			}
-			await this.api.voiceInputStart?.(sessionId, active.way, active.id)
+			await this.api.voiceInputStart?.(active.sessionId, active.way, active.id)
 			if (stale()) {
 				// Main opened its side after the person already turned this off.
 				void this.api.voiceInputStop?.().catch(() => undefined)
@@ -284,7 +291,7 @@ export class VoiceInputController {
 				(samples) => {
 					if (this.active !== active) return
 					// Main rejects once it has stopped; its own `ended` event says why.
-					void this.api.voiceInputAudio?.(sessionId, samples).catch(() => {
+					void this.api.voiceInputAudio?.(active.sessionId, samples).catch(() => {
 						if (this.active === active && !active.finishing) this.teardown(false)
 					})
 				},
@@ -486,6 +493,7 @@ export function useVoiceInput(
 				sent: (id) => latest.current.sent?.(id),
 				replyStopped: (id) => latest.current.replyStopped?.(id),
 				dictating: (place) => latest.current.dictating?.(place),
+				goesOn: (owner, place) => latest.current.goesOn?.(owner, place) ?? false,
 				words: (place, text) => latest.current.words?.(place, text),
 				cleaned: (place, text) => latest.current.cleaned?.(place, text),
 				cancelled: (place) => latest.current.cancelled?.(place),

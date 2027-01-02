@@ -1,6 +1,6 @@
 {
 	"name": "@namzu/desktop",
-	"version": "0.8.128",
+	"version": "0.8.129",
 	"private": true,
 	"description": "The Namzu desktop app, built on the agent engine.",
 	"keywords": [

@@ -5,7 +5,7 @@ import {
 } from '../integrations/notifications/desktop.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { cliLogger } from '../logging.js'
-import { ScheduleDaemon, spawnFireProcess } from '../schedule/daemon/daemon.js'
+import { ScheduleDaemon, lookAtFolderProcess, spawnFireProcess } from '../schedule/daemon/daemon.js'
 import { schedulePaths } from '../schedule/paths.js'
 import { mcpWatchConnector } from '../schedule/watch/connector.js'
 import { CLI_VERSION } from '../version.js'
@@ -35,6 +35,7 @@ export function startDesktopScheduler(config: CommandContext['config']): () => P
 			env: process.env,
 			electron: process.env.ELECTRON_RUN_AS_NODE === '1',
 		}),
+		lookAtFolder: lookAtFolderProcess({ node: process.execPath, env: process.env }),
 		notify: async (notice) => {
 			// Desktop shows each run's result itself, in the app and as a system notification that
 			// opens the run; a second toast from here would say it twice.

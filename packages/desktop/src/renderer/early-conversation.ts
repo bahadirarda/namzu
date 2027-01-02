@@ -26,8 +26,31 @@ export function threadOf(history: History, since: readonly DesktopEvent[] = []):
  * Where the two say the same, the one on screen stays, so that nothing of it is drawn again.
  */
 export function inPlaceOf(drawn: ThreadState | undefined, answer: ThreadState): ThreadState {
-	return drawn && sameData(drawn, answer) ? drawn : answer
+	if (!drawn) return answer
+	if (sameData(drawn, answer)) return drawn
+	return Object.fromEntries(
+		Object.entries(answer).map(([part, value]) => [part, kept(drawn[part as Part], value)]),
+	) as unknown as ThreadState
 }
+
+type Part = keyof ThreadState
+
+/** What is on screen of this part where the answer says the same, entry by entry. */
+function kept(drawn: unknown, answer: unknown): unknown {
+	if (sameData(drawn, answer)) return drawn
+	if (Array.isArray(drawn) && Array.isArray(answer))
+		return answer.map((entry, index) => (sameData(drawn[index], entry) ? drawn[index] : entry))
+	if (!plain(drawn) || !plain(answer)) return answer
+	return Object.fromEntries(
+		Object.entries(answer).map(([key, entry]) => [
+			key,
+			sameData(drawn[key], entry) ? drawn[key] : entry,
+		]),
+	)
+}
+
+const plain = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** Its pages before are read once it is opened. */
 export const NOTHING_EARLIER: EarlierMessagesState = {

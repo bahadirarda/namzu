@@ -863,6 +863,7 @@ type ApplyEventScope = Pick<
 	| 'terminalLimits'
 	| 'windowGuessNotedRef'
 	| 'writeTaskBlock'
+	| 'sidePane'
 	| 'accountActionsRef'
 	| 'messagesLiveRef'
 	| 'idleCompaction'
@@ -1185,6 +1186,8 @@ export function applyEventIn(app: ApplyEventScope, event: AgentEvent, st: Stream
 					(event.turnId === undefined || tool.turnId === event.turnId),
 			)
 			const done = i >= 0 ? running[i] : undefined
+			// A call that ran and did more than look may have changed the working folder.
+			if (!event.skipped && !done?.fold) app.sidePane.folderChanged()
 			// A shell call that opened or changed a pull request links the conversation to it.
 			if (event.toolName === 'bash' || event.toolName === 'powershell') {
 				const linked = pullRequestOfShellCall({

@@ -11,7 +11,9 @@
 #     plain     the runner's own account
 #     upgrade   the runner's own account, with the published 0.8.100 installer (made before the app id
 #               became ai.namzu.desktop) installed first and the installer under test run over it:
-#               one uninstall entry (the same key), the same install folder, the app starts, uninstall is clean
+#               one uninstall entry (the same key), the same install folder, the app starts, uninstall is clean.
+#               The earlier version stays beside the new one as its previous version, and the launcher
+#               goes back to it (a published installer older than the one under test is taken for that)
 #     turkish   a new standard local account named "Test Kullan<dotless i>c<dotless i> <S cedilla>", run with
 #               its profile loaded, so the install folder and app data path hold a space and Turkish letters
 #
@@ -30,7 +32,8 @@
 # old file is held open (lingering). A tampered or corrupt archive is refused and the running version
 # stays (tampered, corrupt); a new version that dies before it is marked good is rolled back and not
 # tried again (rollback-crash); old versions and legacy leftovers are removed after a good start
-# (cleanup); uninstall leaves nothing (uninstall); fresh checks the install itself. The last three
+# (cleanup); uninstall leaves nothing (uninstall); fresh checks the install itself; a newer installer run
+# by hand keeps the version that ran, and a later update tidies as usual (manual-installer-over). The last three
 # start from the newest published installer (the flat layout) and update into the layout the three ways
 # the bridge allows: the old swap helper of the staged copy (migrate-swap), the installer as the
 # fallback when that swap fails (migrate-installer) and an unfinished staging folder (migrate-unfinished);
@@ -365,9 +368,12 @@ jobs:
             Invoke-WebRequest -Uri "$feed/$name" -OutFile "$dir\$name"
             $got = $true
           } catch {}
-          # Next the newest versioned release (desktop-v<version>), which holds its installer for good.
+          # Next the newest versioned release (desktop-v<version>), which holds its installer for good. One
+          # older than the version under test: only over an older one is there a previous version to keep.
           if (-not $got) {
-            $newest = (gh release list --repo $env:GH_REPO --limit 100 --json tagName --jq '[.[].tagName | select(startswith("desktop-v"))][0]')
+            $newest = (gh release list --repo $env:GH_REPO --limit 100 --json tagName --jq '.[].tagName') |
+              Where-Object { $_ -match '^desktop-v\d+\.\d+\.\d+$' -and [version]($_ -replace '^desktop-v') -lt [version]$env:VERSION } |
+              Select-Object -First 1
             if ($newest) {
               gh release download $newest --repo $env:GH_REPO --pattern 'Namzu-Setup-*.exe' --dir $dir
               $file = Get-ChildItem -LiteralPath $dir -Filter 'Namzu-Setup-*.exe' | Select-Object -First 1
@@ -440,6 +446,7 @@ jobs:
           - holder-service-published
           - older-stuck-then-plain-start
           - manual-installer-over-stuck
+          - manual-installer-over
           - migrate-swap
           - migrate-installer
           - migrate-unfinished

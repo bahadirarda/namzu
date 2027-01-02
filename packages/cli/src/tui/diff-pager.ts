@@ -11,7 +11,15 @@
 import type { ToolDiffHunk } from '@namzu/sdk'
 
 import { hunkColours } from './diff-syntax.js'
-import { type DiffViewRow, HUNK_GAP, diffViewRows, expandTabs, wrapText } from './diff-view.js'
+import {
+	type DiffViewRow,
+	HUNK_GAP,
+	beginsLine,
+	diffViewRows,
+	expandTabs,
+	wrapText,
+} from './diff-view.js'
+import { wrapWords } from './shell-cell.js'
 import { terminalDisplayText } from './terminal-display.js'
 import { type ChangeSet, changeTotals, fileHeading } from './workspace-diff.js'
 
@@ -27,6 +35,10 @@ export type PagerBlock =
 			readonly tone?: 'muted' | 'warn' | 'heading'
 			/** Set on the heading of a file: its place among the files. */
 			readonly file?: number
+			/** Set on a row of the list of files: the file it names. Such a row is never wrapped. */
+			readonly listed?: number
+			/** The file's path, on its heading and on its row in the list. */
+			readonly path?: string
 	  }
 	| {
 			readonly kind: 'hunk'
@@ -118,7 +130,11 @@ function pieceColours(block: PagerBlock & { readonly kind: 'hunk' }) {
 	return whole?.slice(source.start, source.start + block.hunk.lines.length)
 }
 
-export function pagerBlocks(set: ChangeSet): PagerBlock[] {
+/** `list` names every file above the changes, where there is more than one. */
+export function pagerBlocks(
+	set: ChangeSet,
+	{ list = false }: { readonly list?: boolean } = {},
+): PagerBlock[] {
 	if (set.kind === 'unavailable') return [{ kind: 'text', text: set.reason, tone: 'warn' }]
 	const blocks: PagerBlock[] = set.problems.map((text) => ({ kind: 'text', text, tone: 'warn' }))
 	if (set.files.length === 0 && set.problems.length === 0) {
@@ -126,9 +142,21 @@ export function pagerBlocks(set: ChangeSet): PagerBlock[] {
 	}
 	if (set.files.length > 0) blocks.push({ kind: 'text', text: changeTotals(set.files) })
 	for (const note of set.notes) blocks.push({ kind: 'text', text: note, tone: 'muted' })
+	if (list && set.files.length > 1) {
+		blocks.push({ kind: 'text', text: '' })
+		set.files.forEach((file, index) =>
+			blocks.push({ kind: 'text', text: fileHeading(file), listed: index, path: file.path }),
+		)
+	}
 	set.files.forEach((file, index) => {
 		blocks.push({ kind: 'text', text: '' })
-		blocks.push({ kind: 'text', text: fileHeading(file), tone: 'heading', file: index })
+		blocks.push({
+			kind: 'text',
+			text: fileHeading(file),
+			tone: 'heading',
+			file: index,
+			path: file.path,
+		})
 		file.hunks.forEach((hunk, at) => {
 			if (at > 0) blocks.push({ kind: 'text', text: HUNK_GAP, tone: 'muted' })
 			blocks.push(...pieces(hunk, file.path))
@@ -140,7 +168,12 @@ export function pagerBlocks(set: ChangeSet): PagerBlock[] {
 
 export type PagerRow =
 	| { readonly kind: 'diff'; readonly row: DiffViewRow }
-	| { readonly kind: 'text'; readonly text: string; readonly tone?: 'muted' | 'warn' | 'heading' }
+	| {
+			readonly kind: 'text'
+			readonly text: string
+			readonly tone?: 'muted' | 'warn' | 'heading'
+			readonly listed?: number
+	  }
 
 export interface PagerPosition {
 	readonly block: number
@@ -148,6 +181,115 @@ export interface PagerPosition {
 }
 
 export const PAGER_TOP: PagerPosition = { block: 0, row: 0 }
+
+/** A position that a new read or another width leaves at its line. */
+export interface PagerPlace extends PagerPosition {
+	/** The line of the block that `row` is counted from; absent, its first. */
+	readonly line?: number
+}
+
+/** The lines of a block that are drawn as lines: a note about one is drawn on it. */
+const linesOf = (block: PagerBlock | undefined): readonly string[] =>
+	block?.kind === 'hunk' ? block.hunk.lines.filter((line) => !line.startsWith('\\')) : []
+
+/**
+ * Where line `line` of block `block` is among the blocks `after`, both the blocks of one file:
+ * found when it is in what the two have alike at their start or at their end, which everything
+ * outside one edit is.
+ */
+function carryLine(
+	before: readonly PagerBlock[],
+	block: number,
+	line: number,
+	after: readonly PagerBlock[],
+): { readonly block: number; readonly line: number } | undefined {
+	const old = before.flatMap(linesOf)
+	const now = after.flatMap(linesOf)
+	const most = Math.min(old.length, now.length)
+	let start = 0
+	while (start < most && old[start] === now[start]) start += 1
+	let end = 0
+	while (end < most - start && old[old.length - 1 - end] === now[now.length - 1 - end]) end += 1
+	const was = before.slice(0, block).flatMap(linesOf).length + line
+	let to = was < start ? was : was >= old.length - end ? was + now.length - old.length : -1
+	if (to < 0) return undefined
+	for (const [index, candidate] of after.entries()) {
+		const { length } = linesOf(candidate)
+		if (to < length) return { block: index, line: to }
+		to -= length
+	}
+	return undefined
+}
+
+/** The blocks of the file whose heading is at `heading`, the heading itself the first. */
+function fileBlocks(blocks: readonly PagerBlock[], heading: number): readonly PagerBlock[] {
+	const next = blocks.findIndex(
+		(block, index) => index > heading && block.kind === 'text' && block.file !== undefined,
+	)
+	return blocks.slice(heading, next < 0 ? undefined : next)
+}
+
+/** Where the heading of a file is, or -1; the file by its place or its path, or the first of all. */
+const headingOf = (blocks: readonly PagerBlock[], of?: number | string): number =>
+	blocks.findIndex(
+		(block) =>
+			block.kind === 'text' &&
+			block.file !== undefined &&
+			(of === undefined || of === block.file || of === block.path),
+	)
+
+/**
+ * The place in `after` that a reader at `at` in `before` was: the same file, and in it the same
+ * line, or the change nearest to it where that line cannot be told. A file that is gone leaves them
+ * at the one in its place.
+ */
+export function carryPosition(
+	before: readonly PagerBlock[],
+	at: PagerPlace,
+	after: readonly PagerBlock[],
+): PagerPlace {
+	const was = before[at.block]
+	if (was?.kind === 'text' && was.listed !== undefined) {
+		const row = after.findIndex(
+			(block) => block.kind === 'text' && block.listed !== undefined && block.path === was.path,
+		)
+		return row < 0 ? PAGER_TOP : { block: row, row: 0 }
+	}
+	let from = Math.min(at.block, before.length - 1)
+	let heading: PagerBlock | undefined
+	for (; from >= 0; from -= 1) {
+		heading = before[from]
+		if (heading?.kind === 'text' && heading.file !== undefined) break
+	}
+	// Above the first file: what is said there is as good as the same.
+	if (from < 0 || heading?.kind !== 'text') {
+		const first = headingOf(after)
+		return at.block < (first < 0 ? after.length : first) ? at : PAGER_TOP
+	}
+	const { path, file = 0 } = heading
+	const to = headingOf(after, path)
+	if (to < 0) {
+		const files = after.filter((block) => block.kind === 'text' && block.file !== undefined).length
+		const next = headingOf(after, Math.min(file, files - 1))
+		return next < 0 ? PAGER_TOP : { block: next, row: 0 }
+	}
+	const offset = at.block - from
+	const inFile = fileBlocks(after, to)
+	const end = to + inFile.length
+	if (was?.kind !== 'hunk') return { block: Math.min(to + offset, end - 1), row: at.row }
+	const same = carryLine(fileBlocks(before, from), offset, at.line ?? 0, inFile)
+	if (same) return { block: to + same.block, line: same.line, row: at.row }
+	let nearest: { block: number; lines: number; blocks: number } | undefined
+	for (let block = to + 1; block < end; block += 1) {
+		const here = after[block]
+		if (here?.kind !== 'hunk') continue
+		const lines = Math.abs(here.hunk.oldStart - was.hunk.oldStart)
+		const blocks = Math.abs(block - to - offset)
+		if (!nearest || lines < nearest.lines || (lines === nearest.lines && blocks < nearest.blocks))
+			nearest = { block, lines, blocks }
+	}
+	return nearest ? { ...at, block: nearest.block } : { block: to, row: 0 }
+}
 
 export function createPager(blocks: readonly PagerBlock[], width: number) {
 	const drawn = new Map<number, readonly PagerRow[]>()
@@ -166,11 +308,13 @@ export function createPager(blocks: readonly PagerBlock[], width: number) {
 						whole: true,
 						...(block.continued ? { continued: true } : {}),
 					}).map((row) => ({ kind: 'diff' as const, row }))
-				: wrapText(block.text, width).map((text) => ({
-						kind: 'text' as const,
-						text,
-						...(block.tone ? { tone: block.tone } : {}),
-					}))
+				: block.listed !== undefined
+					? [{ kind: 'text', text: block.text, listed: block.listed }]
+					: (block.path === undefined ? wrapWords : wrapText)(block.text, width).map((text) => ({
+							kind: 'text' as const,
+							text,
+							...(block.tone ? { tone: block.tone } : {}),
+						}))
 		// Only the neighbourhood of the screen is worth keeping.
 		if (drawn.size > 64) drawn.clear()
 		drawn.set(index, rows)
@@ -207,8 +351,31 @@ export function createPager(blocks: readonly PagerBlock[], width: number) {
 		return found?.kind === 'text' ? found.file : undefined
 	}
 
+	/** The rows of a block that a line begins on. */
+	const begins = (block: number): readonly number[] =>
+		rowsOf(block).flatMap((row, index) =>
+			row.kind === 'diff' && (index === 0 || beginsLine(row.row)) ? [index] : [],
+		)
+
 	return {
 		up,
+		/** `at` where these blocks have it, with no blank left under the last row. */
+		settle(at: PagerPlace, height: number): PagerPosition {
+			const block = Math.max(0, Math.min(at.block, blocks.length - 1))
+			const last = Math.max(0, rowsOf(block).length - 1)
+			const line = at.line ? (begins(block)[at.line] ?? last) : 0
+			return fill({ block, row: block === at.block ? Math.min(line + at.row, last) : 0 }, height)
+		},
+		/** The same place, held by its line. */
+		placeOf(at: PagerPosition): PagerPlace {
+			const starts = begins(at.block)
+			const line = starts.filter((row) => row <= at.row).length - 1
+			return line < 1 ? at : { block: at.block, line, row: at.row - (starts[line] ?? 0) }
+		},
+		/** The heading of one file. */
+		atFile(file: number, height: number): PagerPosition {
+			return fill({ block: Math.max(0, headingOf(blocks, file)), row: 0 }, height)
+		},
 		down(from: PagerPosition, count: number, height: number): PagerPosition {
 			let block = from.block
 			let row = from.row + count

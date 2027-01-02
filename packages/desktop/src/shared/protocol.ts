@@ -171,6 +171,7 @@ import type {
 	SaveProjectResult,
 } from './project-folders-protocol.js'
 import type {
+	ProjectIcon,
 	ProjectInstructionsOutcome,
 	ProjectInstructionsView,
 	ProjectSettings,
@@ -2096,6 +2097,13 @@ export interface DesktopBoot {
 	sidebarFilter?: SidebarFilter
 	sidebarView?: SidebarView
 	sidebarArrangement?: SidebarArrangement
+	/** The folders of the pinned projects, which stand above the others. */
+	projectPins?: string[]
+	/** The projects put away, which the sidebar leaves out. */
+	archivedProjects?: string[]
+	/** The icon of each project that chose one, by project id. */
+	projectIcons?: Record<string, ProjectIcon>
+	unread?: ConversationUnreadView
 	/**
 	 * One plain sentence about files this start set aside because they were damaged. It is handed
 	 * to every window, including one reloaded after a crash, until a window acknowledges it.
@@ -3005,9 +3013,10 @@ export interface DesktopApi {
 		thread?: import('./projection.js').ThreadState
 	}>
 	/**
-	 * What the engine of a start told of the conversation on screen before it could answer anything;
-	 * null once that start is over, or where nothing is told. `openConversation` is asked all the
-	 * same, and what it answers takes the place of this.
+	 * What can be drawn of a conversation before `openConversation` answers: what the engine of a
+	 * start told of the one on screen, or the newest turns of a long one that is being opened. Null
+	 * where nothing is told. `openConversation` is asked all the same, and what it answers takes the
+	 * place of this.
 	 */
 	firstRead?(
 		projectId: string,
@@ -3017,6 +3026,8 @@ export interface DesktopApi {
 		partial: boolean
 		thread?: import('./projection.js').ThreadState
 	} | null>
+	/** A press began on this conversation, or on this project for its chat: its log is read meanwhile. */
+	readAhead?(projectId: string, sessionId?: string): Promise<void>
 	/** Reads a scheduled run's conversation again after the scheduler wrote to it; null when unchanged here. */
 	rereadScheduledConversation?(
 		projectId: string,

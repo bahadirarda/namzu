@@ -7,6 +7,7 @@ import {
 	rowsToRemember,
 	snapshotConversations,
 	stableConversationRows,
+	withFrontRow,
 	withRememberedRows,
 } from './sidebar-catalogue.js'
 
@@ -79,6 +80,24 @@ describe('snapshotConversations', () => {
 			updatedAt: '2026-09-01',
 			pinned: true,
 		})
+	})
+
+	it('keeps every row with a place of its own, however old and however many there are', () => {
+		const day = (index: number) => `2026-10-${String(index + 1).padStart(2, '0')}`
+		const recent = Array.from({ length: 12 }, (_, index) => chat(`n${index}`, 'a', day(index + 15)))
+		const pinned = Array.from({ length: 14 }, (_, index) =>
+			chat(`p${index}`, 'a', day(index), { pinned: true }),
+		)
+		const own = chat('own', 'a', '2026-08-01', { overview: true as const })
+		const rows = [
+			...recent,
+			...pinned,
+			own,
+			chat('front', 'a', '2026-08-02'),
+			chat('old', 'a', day(0)),
+		]
+		const kept = ids(snapshotConversations(rows, [project('a')], new Set(['front'])))
+		expect(new Set(kept)).toEqual(new Set([...ids(recent), ...ids(pinned), 'own', 'front']))
 	})
 })
 
@@ -194,6 +213,31 @@ describe('stableConversationRows', () => {
 			'b',
 			'd',
 		])
+	})
+})
+
+describe('withFrontRow', () => {
+	const front = chat('front', 'p', '2026-10-01')
+	const others = [chat('b', 'p', '2026-10-05'), chat('c', 'p', '2026-10-04')]
+	it('adds the conversation in front to a picture that does not have it', () => {
+		expect(ids(withFrontRow(others, front) ?? [])).toEqual(['b', 'c', 'front'])
+		expect(withFrontRow([...others, front], front)).toHaveLength(3)
+		expect(withFrontRow(others, { ...front, palId: 'pal' })).toBe(others)
+		expect(withFrontRow(others, { ...front, title: 'New conversation' })).toBe(others)
+		expect(withFrontRow(others, undefined)).toBe(others)
+	})
+	it('holds back no delivered row where nothing was remembered', () => {
+		const delivered = new Map(
+			others.map((row) => [row.id, { pinned: false, updatedAt: row.updatedAt }]),
+		)
+		for (const nothing of [undefined, []]) {
+			const shown = withFrontRow(nothing, front) ?? []
+			expect(ids(stableConversationRows([...others, front], shown, delivered, false))).toEqual([
+				'b',
+				'c',
+				'front',
+			])
+		}
 	})
 })
 

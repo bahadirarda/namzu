@@ -8,8 +8,41 @@ const lineHeight = 18
 const lineLength = 120
 /** A long message of the person's is drawn cut, so it counts for no more than this. */
 const promptLines = 5
+/** A block of code may be drawn cut, so it counts for no more than this. */
+const codeLines = 10
+/** A line that is drawn as one of its own, and not run together with the line before it. */
+const ownLine = /^\s*(?:[-*+]\s|\d{1,9}[.)]\s|#{1,6}\s|\|(?!\s*:?-))/u
 /** Holding back fewer turns than this saves nothing worth a second drawing. */
 const worthHolding = 4
+
+/** About how many lines a reply takes, and no more than it takes: what is not sure is not counted. */
+function linesOf(text: string): number {
+	let lines = 0
+	/** Characters of the paragraph, or the lines of code, that are being counted. */
+	let run = 0
+	let code: string | undefined
+	const end = () => {
+		lines += Math.ceil(run / lineLength)
+		run = 0
+	}
+	for (const line of text.split('\n')) {
+		const fence = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1]
+		if (code !== undefined) {
+			if (fence?.startsWith(code)) {
+				lines += Math.min(run, codeLines)
+				run = 0
+				code = undefined
+			} else run++
+			continue
+		}
+		if (fence || !line.trim() || ownLine.test(line)) end()
+		if (fence) code = fence
+		else run += line.trim().length
+	}
+	if (code !== undefined) run = Math.min(run, codeLines) * lineLength
+	end()
+	return lines
+}
 
 /**
  * About how tall a turn is drawn, and no taller than it is: only the person's messages and the
@@ -17,14 +50,14 @@ const worthHolding = 4
  */
 function leastHeight(thread: ThreadState, turn: TranscriptTurn): number {
 	let lines = 0
-	const count = (index: number, most = Number.POSITIVE_INFINITY) => {
-		const length = thread.messages[index]?.text.length ?? 0
-		lines += Math.min(most, Math.ceil(length / lineLength))
-	}
 	for (const segment of turn.segments) {
-		for (const entry of segment.user) if (entry.kind === 'message') count(entry.index, promptLines)
+		for (const entry of segment.user)
+			if (entry.kind === 'message') {
+				const length = thread.messages[entry.index]?.text.length ?? 0
+				lines += Math.min(promptLines, Math.ceil(length / lineLength))
+			}
 		const reply = [...segment.answer].reverse().find((entry) => entry.kind === 'message')
-		if (reply?.kind === 'message') count(reply.index)
+		if (reply?.kind === 'message') lines += linesOf(thread.messages[reply.index]?.text ?? '')
 	}
 	return turnHeight + lines * lineHeight
 }
@@ -81,14 +114,38 @@ export function nextPiece(count: number, took: number): number {
 	return Math.max(1, Math.min(count * 2, Math.floor((count * pieceMs) / took)))
 }
 
-/** The conversations whose earlier turns are still to come, and what draws all of them at once. */
-const waiting = new Map<Element, () => void>()
+/** What a conversation whose earlier turns are still to come can be told. */
+interface Joining {
+	/** Draws all of them at once. */
+	drawAll: () => void
+	/** Lets them wait; the returned function goes on with them. */
+	pause?: () => () => void
+}
+const waiting = new Map<Element, Joining>()
 
 /** Says that `transcript` still holds turns back; the returned function says it no longer does. */
-export function holdsTurnsBack(transcript: Element, drawAll: () => void): () => void {
-	waiting.set(transcript, drawAll)
+export function holdsTurnsBack(
+	transcript: Element,
+	drawAll: () => void,
+	pause?: Joining['pause'],
+): () => void {
+	const joining = { drawAll, pause }
+	waiting.set(transcript, joining)
 	return () => {
-		if (waiting.get(transcript) === drawAll) waiting.delete(transcript)
+		if (waiting.get(transcript) === joining) waiting.delete(transcript)
+	}
+}
+
+/**
+ * Another conversation was pressed: the earlier turns of the one inside `view` would only hold the
+ * window while that opens. The returned function goes on with them where it is still on screen.
+ */
+export function pauseTurns(view: Element | null): () => void {
+	const resumes = [...waiting].flatMap(([transcript, { pause }]) =>
+		pause && view?.contains(transcript) ? [pause()] : [],
+	)
+	return () => {
+		for (const resume of resumes) resume()
 	}
 }
 
@@ -100,5 +157,5 @@ export function turnsAreHeldBack(view: Element): boolean {
 
 /** Draws every turn of the conversation inside `view` now: something is about to look for one. */
 export function drawEveryTurn(view: Element | null): void {
-	for (const [transcript, drawAll] of [...waiting]) if (view?.contains(transcript)) drawAll()
+	for (const [transcript, { drawAll }] of [...waiting]) if (view?.contains(transcript)) drawAll()
 }

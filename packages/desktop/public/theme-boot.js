@@ -21,6 +21,24 @@ try {
 } catch (error) {
 	document.documentElement.classList.add('dark')
 }
+// Which system this is places the header's buttons and its title. The app says it again as it mounts
+// (renderer/window-titlebar.tsx); said only then, the title would slide to its place.
+try {
+	var system = navigator.platform
+	document.documentElement.setAttribute(
+		'data-chrome-platform',
+		/Mac/i.test(system) ? 'darwin' : /Win/i.test(system) ? 'win32' : /Linux|X11/i.test(system) ? 'linux' : 'other',
+	)
+} catch (error) {}
+// The window is on the screen before the app has drawn, with the sidebar's place already in it
+// (`.start-frame` in renderer/style.css). There is none while the sidebar is hidden or on the first-run page.
+try {
+	if (
+		readSaved('namzu.sidebar-collapsed') === 'true' ||
+		(window.namzu && window.namzu.firstRun && window.namzu.firstRun.show)
+	)
+		document.documentElement.setAttribute('data-start-sidebar', 'off')
+} catch (error) {}
 // A font name is drawn only when it holds nothing that could end a quoted CSS string. This is the
 // test in shared/settings-catalogue.ts (FONT_NAME_PATTERN).
 var fontName = /^[\p{L}\p{N} ._()+&-]+$/u

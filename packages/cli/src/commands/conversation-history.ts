@@ -18,6 +18,7 @@ import {
 	admitToolFacts,
 	admitToolImageReferences,
 	asSessionId,
+	foldSessionMessages,
 	isEntityId,
 	readRewindMarks,
 	selectAssistantText,
@@ -26,11 +27,14 @@ import {
 	writtenContent,
 } from '@namzu/sdk'
 import { isOperatorShellMessage } from '../context/runtime-message.js'
+import { readSessionStart } from '../integrations/sessions/conversation-facts.js'
 import { type JobEnd, recordedJobEnds } from '../integrations/sessions/job-ends.js'
 import {
 	type CliSessionScope,
+	conversationLogPath,
 	displayTitleOf,
 	loadConversationSnapshot,
+	openConversationLog,
 	openSessionScope,
 	standingRecords,
 	storedAssistantPhase,
@@ -57,7 +61,7 @@ import { palPublicAssistantText } from '../pals/public-transcript.js'
 import { palAtWorkspace } from '../pals/store.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 import { pausedWords } from './acp-auto-resume.js'
-import { rewindRefusal } from './acp-replace.js'
+import { rewindRefusals } from './acp-replace.js'
 import type { CliAcpRuntime } from './acp.js'
 import { historyAttachmentRefs } from './desktop-attachment-read.js'
 import { limitedWindow } from './desktop-context.js'
@@ -599,6 +603,44 @@ function historyPresentation(value: unknown): ToolCallView | undefined {
 const HISTORY_PAGE_ROWS = 200
 const HISTORY_PAGE_CHARS = 200_000
 const HISTORY_ROW_CHARS = 32_000
+
+/**
+ * One bounded page of the rows, the newest or the one that ends before `before`. No row is cut to
+ * fit the page: what does not fit is on the page before it.
+ */
+function newestPage(
+	shown: readonly Parameters<typeof historyRow>[0][],
+	before?: number,
+	/** Asked for by an edit: cut, the person's last message would be saved without its end. */
+	fullLastPrompt = false,
+): { page: ReturnType<typeof historyRow>[]; start: number } {
+	const end = before === undefined ? shown.length : Math.min(before, shown.length)
+	const page: ReturnType<typeof historyRow>[] = []
+	let lastPrompt = -1
+	if (fullLastPrompt)
+		for (let index = shown.length - 1; index >= 0 && lastPrompt < 0; index--)
+			if (shown[index]?.role === 'user' && !shown[index]?.hidden) lastPrompt = index
+	let start = end
+	let remaining = HISTORY_PAGE_CHARS
+	while (start > 0 && end - start < HISTORY_PAGE_ROWS) {
+		const whole = start - 1 === lastPrompt
+		const row = historyRow(shown[start - 1] as (typeof shown)[number], whole)
+		// The whole last prompt is taken while the page has any room, however long it is.
+		if (row.size > remaining && start < end && !(whole && remaining > 0)) break
+		remaining -= row.size
+		page.unshift(row)
+		start -= 1
+	}
+	if (start > 0) {
+		// A turn split between two pages would lose its work on both.
+		const first = page.findIndex((row) => row.starts)
+		if (first > 0) {
+			page.splice(0, first)
+			start += first
+		}
+	}
+	return { page, start }
+}
 
 /** One row as a page sends it, with what it costs of the page. */
 function historyRow(
@@ -1396,7 +1438,7 @@ export function createConversationHistory({
 		state: CliSessionScope,
 		id: string,
 		includeForkPositions: boolean,
-		snapshot: Awaited<ReturnType<typeof loadConversationSnapshot>>,
+		snapshot: Pick<Awaited<ReturnType<typeof loadConversationSnapshot>>, 'messages' | 'records'>,
 		ownedPal: boolean,
 	) => {
 		// What the person saw, which after a shortening is more than the model holds.
@@ -1620,34 +1662,7 @@ export function createConversationHistory({
 				snapshot,
 				ownedPal,
 			)
-			// One bounded page, the newest or the one that ends before `before`. No row is cut to
-			// fit the page: what does not fit is on the page before it.
-			const end = before === undefined ? shown.length : Math.min(before, shown.length)
-			const page: ReturnType<typeof historyRow>[] = []
-			// Asked for by an edit: cut, the person's last message would be saved without its end.
-			let lastPrompt = -1
-			if (params.fullLastPrompt === true)
-				for (let index = shown.length - 1; index >= 0 && lastPrompt < 0; index--)
-					if (shown[index]?.role === 'user' && !shown[index]?.hidden) lastPrompt = index
-			let start = end
-			let remaining = HISTORY_PAGE_CHARS
-			while (start > 0 && end - start < HISTORY_PAGE_ROWS) {
-				const whole = start - 1 === lastPrompt
-				const row = historyRow(shown[start - 1] as (typeof shown)[number], whole)
-				// The whole last prompt is taken while the page has any room, however long it is.
-				if (row.size > remaining && start < end && !(whole && remaining > 0)) break
-				remaining -= row.size
-				page.unshift(row)
-				start -= 1
-			}
-			if (start > 0) {
-				// A turn split between two pages would lose its work on both.
-				const first = page.findIndex((row) => row.starts)
-				if (first > 0) {
-					page.splice(0, first)
-					start += first
-				}
-			}
+			const { page, start } = newestPage(shown, before, params.fullLastPrompt === true)
 			const retained = page.map((row) => ({
 				messageId: row.messageId,
 				role: row.wire.role,
@@ -1660,6 +1675,7 @@ export function createConversationHistory({
 					return id ? [[id as string, at] as const] : []
 				}),
 			)
+			const refusalAt = rewindRefusals(snapshot.messages, snapshot.records)
 			const rows = page.map((row) => {
 				// The app reads its pages without positions; a saved message is found by its id.
 				const position = row.wire.userOrdinal
@@ -1669,8 +1685,7 @@ export function createConversationHistory({
 							? byId.get(row.wire.messageId ?? '')
 							: undefined
 						: held[position]
-				const refusal =
-					at === undefined ? undefined : rewindRefusal(snapshot.messages, snapshot.records, at)
+				const refusal = at === undefined ? undefined : refusalAt(at)
 				return refusal ? { ...row.wire, rewindRefusal: refusal } : row.wire
 			})
 			const partial = start > 0 || page.some((row) => row.wire.clipped)
@@ -1776,5 +1791,51 @@ export function createConversationHistory({
 			}
 		})
 	}
-	return { withReadScope, ownedSessionIn, shownConversation, storedLimits, history }
+	/**
+	 * The newest page of a long conversation as `history` will show it, read from the end of its log:
+	 * for an application that draws it while the whole log is read. Null where only the whole log tells
+	 * all of that page, which is asked for all the same.
+	 */
+	const recent = (params: Record<string, unknown>) =>
+		withReadScope(async (state) => {
+			const sessionId = asSessionId(await ownedSessionIn(params, state))
+			if (palAtWorkspace(cwd, state.root)) return null
+			const file = conversationLogPath(state, sessionId)
+			// A log of this folder that says it is another project's is not told from its end either.
+			if ((await readSessionStart(file, sessionId))?.projectId !== state.projectId) return null
+			const { readRecentRecords } = await import('../integrations/sessions/recent-records.js')
+			const records = await readRecentRecords(file, sessionId)
+			if (!records) return null
+			const log = openConversationLog(state, sessionId)
+			const messages = await foldSessionMessages(records, {
+				readSpill: (ref) => log.readSpill(ref),
+			})
+			const { shown } = await shownConversation(
+				state,
+				sessionId,
+				false,
+				{ messages, records },
+				false,
+			)
+			const { page, start } = newestPage(shown)
+			// Less than `history` will show: what it adds above would move the words being read.
+			if (start === 0) return null
+			const retained = page.map((row) => ({
+				messageId: row.messageId,
+				role: row.wire.role,
+			}))
+			const ends = recordedJobEnds(records, { paths: state.paths, sessionId })
+			return {
+				messages: page.map((row) => row.wire),
+				work: historyWork(standingRecords(records), retained, { all: shown, start }, false, ends),
+			}
+		})
+	return {
+		withReadScope,
+		ownedSessionIn,
+		shownConversation,
+		storedLimits,
+		history,
+		recent,
+	}
 }

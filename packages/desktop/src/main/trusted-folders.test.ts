@@ -39,6 +39,15 @@ describe('TrustedFolderStore', () => {
 		await writeFile(path, JSON.stringify({ folders: { '/a': { digest: 1 }, '/b': null } }))
 		expect(new TrustedFolderStore(path).get('/a')).toBeUndefined()
 	})
+	it('reads back what it wrote about folders with very many settings files', async () => {
+		const path = await file()
+		const parts = Object.fromEntries(
+			Array.from({ length: 20_000 }, (_, index) => [`skills/skill-${index}`, 'a'.repeat(64)]),
+		)
+		const store = new TrustedFolderStore(path)
+		for (const folder of ['/a', '/b', '/c']) store.set(folder, print(parts))
+		expect(new TrustedFolderStore(path).get('/a')?.parts).toEqual(parts)
+	})
 	it('forgets a folder, and the forgotten state survives a reopen', async () => {
 		const path = await file()
 		const store = new TrustedFolderStore(path)
