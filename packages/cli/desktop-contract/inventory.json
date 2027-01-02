@@ -351,6 +351,8 @@
       "namzu/conversations/search"
     ],
     "folderDates": ["namzu/folders/dates"],
+    "folderHistory": ["namzu/folders/history"],
+    "recentHistory": ["namzu/conversations/recent"],
     "libraryFiles": ["namzu/folders/files"],
     "savedFolders": [
       "namzu/folders/search",

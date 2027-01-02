@@ -88,6 +88,11 @@ export function windowAppearanceSetting(value: unknown): WindowAppearanceSetting
 	return value
 }
 
+/** The Appearance setting as the page saved it; the page is dark with none or an unknown one. */
+export function savedAppearanceSetting(saved: string | undefined): WindowAppearanceSetting {
+	return saved === 'light' || saved === 'system' ? saved : 'dark'
+}
+
 /** The colour the setting shows right now: the device's own when it is `system`. */
 export function resolveWindowAppearance(
 	setting: WindowAppearanceSetting,

@@ -251,11 +251,22 @@ flow("safe restart skips an enabled extension for one launch", {
 	await launch(w);
 	await expect.poll(() => onCard(w), { timeout: T }).toBe(true);
 
-	// Capture the native relaunch arguments so the harness can attach to the replacement process.
+	// Capture the arguments of the next start so the harness can attach to the replacement process.
 	const relaunchFile = join(w.root, "relaunch.json");
 	await w.app.evaluate(({ app }, path) => {
 		const { writeFileSync } = process.getBuiltinModule("node:fs");
 		app.relaunch = (options) => writeFileSync(path, JSON.stringify(options));
+		if (process.platform !== "linux") return;
+		// There the app makes that start itself.
+		const children = process.getBuiltinModule("node:child_process");
+		const { spawn } = children;
+		children.spawn = (file, args, options) => {
+			if (file !== process.execPath || !args.includes("--safe-start")) return spawn(file, args, options);
+			writeFileSync(path, JSON.stringify({ args }));
+			const made = { on: () => made, unref: () => {} };
+			return made;
+		};
+		process.getBuiltinModule("node:module").syncBuiltinESMExports();
 	}, relaunchFile);
 	const closed = once(w.app, "close");
 	await clickOn(w, 'a[href="namzu-recovery://safe-restart"]');

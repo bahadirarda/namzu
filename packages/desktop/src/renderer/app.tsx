@@ -276,7 +276,13 @@ import {
 	WholeTextContext,
 	useEarlierMessages,
 } from './earlier-messages.js'
-import { NOTHING_EARLIER, inPlaceOf, threadOf, useEarlyConversation } from './early-conversation.js'
+import {
+	type EarlyConversation,
+	NOTHING_EARLIER,
+	inPlaceOf,
+	threadOf,
+	useEarlyConversation,
+} from './early-conversation.js'
 import { EarlyKeys, placelessWords, useEarlyKeys } from './early-keys.js'
 import {
 	type EditingMessage,
@@ -442,6 +448,7 @@ import {
 	writeDismissed,
 } from './model-replaced-memory.js'
 import { ModelReplacedNotice } from './model-replaced-notice.js'
+import { personActed } from './motion-setting.js'
 import { MoveToProjectDialog } from './move-to-project-dialog.js'
 import { placeName } from './move-to-project-model.js'
 import {
@@ -633,6 +640,7 @@ import {
 	setUnsentMissing,
 	useUnsentQuickEntries,
 } from './quick-entry-unsent.js'
+import { Departure } from './quick-words.js'
 import { QuoteSelection } from './quote-selection.js'
 import { type ReadingAnchor, readingAnchor, showReadingAnchor } from './reading-anchor.js'
 import { reconnectFailure } from './reconnect-outcome.js'
@@ -708,6 +716,7 @@ import { SettingsDialog } from './settings-page.js'
 import { setupFailureOf, startSetupConversation } from './setup-chat-controller.js'
 import { ProjectSetupOffer } from './setup-import.js'
 import {
+	AHEAD_BOX,
 	type BoxText,
 	boxWith,
 	holdsCommand,
@@ -719,13 +728,14 @@ import {
 import { ShortcutsSheet, sheetPlatform } from './shortcuts-sheet.js'
 import { SideChatPanel } from './side-chat-panel.js'
 import type { ArchiveView } from './sidebar-archive.js'
-import { replaceArrangedConversation } from './sidebar-arrangement-store.js'
+import { replaceArrangedConversation, useSidebarArrangement } from './sidebar-arrangement-store.js'
 import {
 	type ListOutcome,
 	replaceProject,
 	rowsToRemember,
 	snapshotConversations,
 	stableConversationRows,
+	withFrontRow,
 	withRememberedRows,
 } from './sidebar-catalogue.js'
 import { useSidebarPeek } from './sidebar-peek.js'
@@ -776,7 +786,7 @@ import { ToolServersNotice } from './tool-servers-notice.js'
 import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { nextTranscriptDetail } from './transcript-detail.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
-import { drawEveryTurn } from './transcript-tail.js'
+import { drawEveryTurn, pauseTurns } from './transcript-tail.js'
 import { Transcript } from './transcript.js'
 import { joinedWork, undoneEdits } from './turn-changes.js'
 import { turnProgress } from './turn-progress.js'
@@ -1045,7 +1055,9 @@ export function App({
 	const [lists, setLists] = useState<ReadonlyMap<string, ListOutcome>>(() => new Map())
 	const deliveredKeys = useRef(new Map<string, { pinned: boolean; updatedAt: string }>())
 	// Projects with conversations older than the ones listed; asked after every listing.
-	const [olderProjects, setOlderProjects] = useState<ReadonlySet<string>>(() => new Set())
+	const [olderProjects, setOlderProjects] = useState<ReadonlySet<string>>(
+		() => new Set(sidebarSeed()?.snapshot?.olderProjects),
+	)
 	const [loadingOlder, setLoadingOlder] = useState(false)
 	const olderLoad = useRef(false)
 	// True for the render that a background list caused, so nothing in the sidebar slides.
@@ -1215,7 +1227,10 @@ export function App({
 	// The threads the open "Remove project" or "Archive chats" question would stop.
 	const [threadsToStop, setThreadsToStop] = useState<{ projectId: string; working: number }>()
 	// The project row's pins (by folder) and the "Archive chats" question that is open.
-	const [pinnedFolders, setPinnedFolders] = useState<ReadonlySet<string>>(() => new Set())
+	const [pinnedFolders, setPinnedFolders] = useState<ReadonlySet<string>>(
+		() => new Set(sidebarSeed()?.projectPins),
+	)
+	useEffect(() => rememberSidebar({ projectPins: [...pinnedFolders] }), [pinnedFolders])
 	const [archivingChats, setArchivingChats] = useState<{
 		project: ProjectView
 		total: number
@@ -1580,9 +1595,12 @@ export function App({
 	const historyReplay = useRef<string | null>(null)
 	// The tab that was in front when Back returned to a home; it stays in the strip, not open.
 	const [heldTab, setHeldTab] = useState<string>()
-	/** The conversation in front, where it was made from the box this pane had on screen. */
+	/** The conversation in front, or the one opening, that the box this pane had on screen goes to. */
 	const [madeFromHome, setMadeFromHome] = useState('')
-	useEffect(() => setMadeFromHome((made) => (made === sessionId ? made : '')), [sessionId])
+	useEffect(() => {
+		void projectId
+		setMadeFromHome((made) => (made === sessionId ? made : ''))
+	}, [projectId, sessionId])
 	useEffect(() => {
 		if (sessionId) setHeldTab(undefined)
 	}, [sessionId])
@@ -1660,6 +1678,8 @@ export function App({
 		saved: boolean
 		refreshing: boolean
 		pending?: boolean
+		/** Its newest messages, told before it is read: drawn while all else waits for that. */
+		told?: EarlyConversation
 	} | null>(null)
 	const threadsRef = useRef(threads)
 	threadsRef.current = threads
@@ -2304,7 +2324,7 @@ export function App({
 	const restoreBox = restoredBox || (sessionId || pressedAhead ? '' : typedAhead.restoredFrom)
 	// Its messages, once main has read them: drawn above that box in place of the stored words, while
 	// all that is done to a conversation still waits for it to be opened.
-	const [early, setEarly] = useEarlyConversation(restoreBox, ({ sessionId: id }) => {
+	const [startEarly, setEarly] = useEarlyConversation(restoreBox, ({ sessionId: id }) => {
 		const place = readingPlace(readWorkspacePresentation(viewState, id), {
 			generation: navigation.current,
 			sessionId: id,
@@ -2313,6 +2333,11 @@ export function App({
 		pendingPresentationScroll.current = place
 	})
 	tellEarly.current = setEarly
+	const early =
+		startEarly ??
+		(historyDisplay?.sessionId === sessionId && historyDisplay.pending
+			? historyDisplay.told
+			: undefined)
 	const earlyRef = useRef(early)
 	earlyRef.current = early
 	/** The conversation whose messages stand in the transcript; none while a start draws in its place. */
@@ -3598,7 +3623,10 @@ export function App({
 	)
 	// What a Pal's conversation runs on, and whether it may, is in the Pal's own record: until that has
 	// been read nothing is sent.
-	const palOnWay = palConversation && !pal && palsLoading
+	// A Pal not in hand, because the list is still being read or could not be, says nothing about its
+	// model: nothing is sent to it until the list has been read.
+	const palUnread = palConversation && !pal && palsLoadFailed
+	const palOnWay = palUnread || (palConversation && !pal && palsLoading)
 	const providerReady = providerOwner === providerKey && !palOnWay
 	// Until the engine has answered, the list kept from the last run is shown, marked as being checked.
 	// Nothing is sent from it: a send waits for `providerReady`, which only the live answer sets.
@@ -4258,7 +4286,7 @@ export function App({
 	const voiceStarted = useRef(new Set<string>())
 	// A dictation writes into the box the way typing does; this is filled in where that is.
 	const dictationRef = useRef<{
-		begin(owner: string): void
+		begin(owner: string): string
 		write(owner: string, words: string): void
 		tidy(owner: string, words: string): void
 		remove(owner: string): void
@@ -4270,7 +4298,13 @@ export function App({
 		words: (owner, words) => dictationRef.current?.write(owner, words),
 		cleaned: (owner, words) => dictationRef.current?.tidy(owner, words),
 		cancelled: (owner) => dictationRef.current?.remove(owner),
-		holds: (owner) => Boolean(draftsRef.current[owner]?.trim()),
+		goesOn: (owner, place) => dictation.current?.owner === owner && dictation.current.box === place,
+		holds: (owner) =>
+			Boolean(
+				draftsRef.current[
+					dictation.current?.owner === owner ? dictation.current.box : owner
+				]?.trim(),
+			),
 	})
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the box's words are what is waited for.
 	useEffect(() => {
@@ -4284,7 +4318,10 @@ export function App({
 		speech.stop,
 	)
 	// The running dictation: what it wrote, and where the caret was left last.
-	const dictation = useRef<{ owner: string; take: DictationTake; caret?: number }>(undefined)
+	// `owner` is the name the take listens under, `box` the one whose words it writes.
+	const dictation = useRef<{ owner: string; box: string; take: DictationTake; caret?: number }>(
+		undefined,
+	)
 	// Where the caret goes once words the app wrote or took out are in the box.
 	const dictationCaret = useRef<number | undefined>(undefined)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the new text is what the caret waits for.
@@ -4367,10 +4404,12 @@ export function App({
 		write: writeInBox,
 		refuse: announce,
 	})
-	/** A comment half written for one box goes where that box's words go. */
+	/** A comment half written for one box, and a dictation into it, go where that box's words go. */
 	const moveComments = (from: string, to: string) => {
 		lineComments.move(from, to)
 		passageComments.move(from, to)
+		const take = dictation.current
+		if (take?.box === from) Object.assign(take, { box: to, caret: undefined })
 	}
 	// What a draft carries besides its words (files, message settings) is read once the project has
 	// connected; until then there is no engine to check it against.
@@ -5347,6 +5386,11 @@ export function App({
 			current = false
 		}
 	}, [api, palsRetry])
+	// Going to a Pal reads a list that failed once more.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once for each arrival, not for each failure
+	useEffect(() => {
+		if (palUnread) setPalsRetry((value) => value + 1)
+	}, [sessionId, palHere])
 	useEffect(() => {
 		if (!api.backgroundWorkStatuses) return
 		let current = true
@@ -6315,8 +6359,29 @@ export function App({
 	const wantedChat = useRef('')
 	/** The tabs closing behind the picked conversation, for a pick that goes back to one of them. */
 	const closingBehind = useRef(new Map<string, Promise<unknown>>())
-	/** The conversation a press is bringing to the front, until the host has moved the tab there. */
-	const bringing = useRef('')
+	/** The conversation on its way to the front, until this pane is drawn with the host's answer. */
+	const bringing = useRef<{ id: string }>(undefined)
+	const [brought, setBrought] = useState<{ id: string }>()
+	/** Brings a tab to the front: the one it leaves is not opened while the pane still has that one. */
+	const bringToFront = useCallback(
+		async (kind: 'open' | 'activate', tabId: string) => {
+			const moving = { id: tabId }
+			bringing.current = moving
+			try {
+				const next = await onAction({ kind, tabId, groupId: context.current.group.id })
+				setBrought(moving)
+				return next
+			} catch (failure) {
+				// The tab stays where it was: the one in front is opened again.
+				if (bringing.current === moving) {
+					bringing.current = undefined
+					setRestoreAsked((asked) => asked + 1)
+				}
+				throw failure
+			}
+		},
+		[onAction],
+	)
 	/** The conversation a message made from the home over the tabs, until this pane is shown its tab. */
 	const tabOwed = useRef('')
 	// Every tab another conversation replaces closes through here, behind the one now in front: the
@@ -6779,13 +6844,12 @@ export function App({
 			const { group: pane, frozen: held } = context.current
 			if (held) return
 			if (pane.tabs.includes(draftId)) {
-				if (pane.activeTabId !== draftId)
-					await onAction({ kind: 'activate', groupId: pane.id, tabId: draftId })
+				if (pane.activeTabId !== draftId) await bringToFront('activate', draftId)
 				return
 			}
 			const view = catalogueRows.current.conversations.find((row) => row.id === draftId)
 			if (!view) return
-			await onAction({ kind: 'open', tabId: draftId, groupId: pane.id })
+			await bringToFront('open', draftId)
 			if (showTabsRef.current) return
 			const stale = tabsReplacedOnOpen(
 				view,
@@ -6795,16 +6859,16 @@ export function App({
 			wantedChat.current = view.id
 			if (stale.length) void retireTabs(stale, pane.id)
 		},
-		[retireTabs, onAction],
+		[retireTabs, bringToFront],
 	)
 	bringDraftToFrontRef.current = bringDraftToFront
 	/** One just made behind the tab in front, once it is still what the pane goes to: nothing to read. */
 	const bringMadeToFront = useCallback(
 		async (id: string) => {
 			hydratedSession.current = id
-			await onAction({ kind: 'open', tabId: id, groupId: context.current.group.id })
+			await bringToFront('open', id)
 		},
-		[onAction],
+		[bringToFront],
 	)
 	bringMadeToFrontRef.current = bringMadeToFront
 	const draftFlights = useRef(new Map<string, Promise<string>>())
@@ -7046,6 +7110,8 @@ export function App({
 	boxAddingRef.current = attached.isBusy
 	const carryPendingDraft = useCallback((from: string, target: string) => {
 		pendingCarry.current = { from, target }
+		// Files dropped on the box in front that it could not take yet go along as well.
+		if (from === draftOwnerRef.current) setMadeFromHome(target)
 	}, [])
 	// Before the new box is painted or can take a key.
 	useLayoutEffect(() => {
@@ -7616,6 +7682,14 @@ export function App({
 		},
 		[api, savedSettings.refresh, attached.reload, boxMoves],
 	)
+	/** A press began in the sidebar: main reads meanwhile what this pane does not hold. */
+	const readAhead = useCallback(
+		(ofProject: string, id?: string) => {
+			if (id && (id === activeSession.current || warmSessions.current.read(id, ofProject))) return
+			void api.readAhead?.(ofProject, id).catch(() => undefined)
+		},
+		[api],
+	)
 	const openConversation = useCallback(
 		(
 			view: ConversationView,
@@ -7650,6 +7724,7 @@ export function App({
 			// start brings back keeps the outline until it is read.
 			const picked = !restoring || readOnce.current
 			if (picked) setPickedChat(view.id)
+			const resumeTurns = restoring ? undefined : pauseTurns(transcript.current)
 			const pending = (async () => {
 				writePresentation.current()
 				if (!restoring) {
@@ -7661,24 +7736,10 @@ export function App({
 						await closing.catch(() => undefined)
 						if (generation !== navigation.current) return
 					}
-					bringing.current = view.id
-					let next: Awaited<ReturnType<typeof onAction>>
-					try {
-						next = await onAction({
-							kind: 'open',
-							tabId: view.id,
-							groupId: context.current.group.id,
-						})
-					} catch (failure) {
-						// The tab stays where it was: the one in front is opened again.
-						if (bringing.current === view.id) {
-							bringing.current = ''
-							setRestoreAsked((asked) => asked + 1)
-						}
+					const next = await bringToFront('open', view.id).catch((failure) => {
 						turnBack(generation)
 						throw failure
-					}
-					if (bringing.current === view.id) bringing.current = ''
+					})
 					const destination = next.layout.windows.find((item) => item.id === windowId)
 					if (generation !== navigation.current) return
 					if (destination?.focusedGroupId !== context.current.group.id) {
@@ -7718,6 +7779,8 @@ export function App({
 				let shown = false
 				/** The messages on screen were read before the pane was told of a change. */
 				let overtakenHistory = false
+				/** Leaves what the pane shows for this conversation, until it has. */
+				let departure: Departure | undefined
 				const showConversation = () => {
 					if (shown) return
 					shown = true
@@ -7769,10 +7832,12 @@ export function App({
 					// A picked conversation's box takes words before its history is read, so the words
 					// it kept are in it first: what is typed goes after them. So does what was typed
 					// ahead of this box.
-					if (
-						((!remembered && picked && !homeStays) || typedAhead.heads(view.id)) &&
-						draftsRef.current[view.id] === undefined
-					) {
+					const readKept = async () => {
+						if (
+							!((!remembered && picked && !homeStays) || typedAhead.heads(view.id)) ||
+							draftsRef.current[view.id] !== undefined
+						)
+							return
 						const kept = await api.draft(view.id).catch(() => undefined)
 						if (generation !== navigation.current) return
 						if (kept !== undefined && draftsRef.current[view.id] === undefined) {
@@ -7780,6 +7845,10 @@ export function App({
 							draftsRef.current[view.id] = kept
 							setDrafts((all) => ({ ...all, [view.id]: kept }))
 						}
+					}
+					if (remembered) {
+						await readKept()
+						if (generation !== navigation.current) return
 					}
 					let status = remembered?.providers
 					if (!remembered) {
@@ -7817,27 +7886,40 @@ export function App({
 								}
 								read = arriving
 								snapshotRead.current = arriving
-								// Retained messages are a saved display, never admission. Main's
-								// current history and all metadata must still succeed before actions.
-								setRestoringTabs(true)
-								hydratedSession.current = null
-								setProviderOwner('')
-								// A read that starts over keeps what the last one showed, as being read.
-								setHistoryDisplay((current) =>
-									attempt > 1 && current?.sessionId === view.id
-										? { ...current, refreshing: true }
-										: {
-												sessionId: view.id,
-												saved,
-												refreshing: true,
-												pending: !saved && !blank,
-											},
-								)
-								if (!homeStays) {
-									showConversation()
-									// The box of a picked conversation is owed the cursor as soon as it shows.
-									if (picked) composerFocusFor.current = generation
-								}
+								departure = new Departure(() => {
+									// Retained messages are a saved display, never admission. Main's
+									// current history and all metadata must still succeed before actions.
+									setRestoringTabs(true)
+									hydratedSession.current = null
+									setProviderOwner('')
+									// A read that starts over keeps what the last one showed, as being read.
+									setHistoryDisplay((current) =>
+										attempt > 1 && current?.sessionId === view.id
+											? { ...current, refreshing: true }
+											: {
+													sessionId: view.id,
+													saved,
+													refreshing: true,
+													pending: !saved && !blank,
+												},
+									)
+									if (!homeStays) {
+										showConversation()
+										// The box of a picked conversation is owed the cursor as soon as it shows.
+										if (picked) composerFocusFor.current = generation
+									}
+								})
+								const askHistory = () => api.openConversation(view.projectId, view.id)
+								const reading = ahead?.history.catch(askHistory) ?? askHistory()
+								// A refusal is said where it is waited for, below.
+								void reading.catch(() => undefined)
+								if (attempt === 1) await readKept()
+								if (generation !== navigation.current) return
+								// Words that come at once are drawn with the conversation: until then the pane
+								// keeps what it shows, and after a moment it shows that it waits.
+								if (attempt === 1 && !retained && !restoring && !blank && !homeStays)
+									departure.soon(() => generation === navigation.current)
+								else departure.now()
 								const readMetadata = () => {
 									const askProviders = () => api.providers(view.projectId, view.id)
 									const providers = ahead?.providers.catch(askProviders) ?? askProviders()
@@ -7867,16 +7949,35 @@ export function App({
 								// can overlap history; first opens wait for main registration.
 								const metadata = retained || blank ? readMetadata() : undefined
 								void metadata?.catch(() => {})
-								const askHistory = () => api.openConversation(view.projectId, view.id)
-								const history = await (ahead?.history.catch(askHistory) ?? askHistory())
+								if (!ahead && !retained && !blank && !view.palId && attempt === 1)
+									void api.firstRead?.(view.projectId, view.id).then(
+										(first) => {
+											// Once it is read, or another is wanted, this has nothing to add.
+											if (!first || snapshotRead.current !== arriving) return
+											if (generation !== navigation.current || arriving.events.length) return
+											departure?.now()
+											const told = {
+												sessionId: view.id,
+												thread: threadOf(first),
+											}
+											setHistoryDisplay((current) =>
+												current?.sessionId === view.id && current.pending
+													? { ...current, told }
+													: current,
+											)
+										},
+										() => undefined,
+									)
+								const history = await reading
 								if (generation !== navigation.current) return
+								departure.now()
 								if (arriving.overflow) throw new OpeningOverflowError()
 								overtakenHistory = !warmSessions.current.current(ticket)
 								const replay = [...arriving.events]
 								if (snapshotRead.current === arriving) snapshotRead.current = null
 								const told = earlyRef.current
 								const restored = inPlaceOf(
-									told?.sessionId === view.id ? told.thread : undefined,
+									told?.sessionId === view.id ? told.thread : threadsRef.current[view.id],
 									threadOf(history, replay),
 								)
 								setThreads((all) =>
@@ -7924,15 +8025,22 @@ export function App({
 					if (context.current.focused && !context.current.frozen) focusArrivedBox(input.current)
 				} catch (failure) {
 					if (generation === navigation.current) {
+						departure?.now()
 						if (homeStays) showConversation()
 						setHistoryDisplay((current) =>
 							current?.sessionId === view.id
-								? { ...current, saved: current.saved || overtakenHistory, refreshing: false }
+								? {
+										...current,
+										saved: current.saved || overtakenHistory,
+										refreshing: false,
+										told: undefined,
+									}
 								: current,
 						)
 						throw failure
 					}
 				} finally {
+					departure?.cancel()
 					if (read && snapshotRead.current === read) snapshotRead.current = null
 					if (openingHistory.current === generation) openingHistory.current = null
 				}
@@ -7944,6 +8052,7 @@ export function App({
 				if (last) openFlights.current.delete(view.id)
 				if (!restoring) typedAhead.settle(generation)
 				earlyKeys.over(generation)
+				resumeTurns?.()
 				if (!homeStays) return
 				setArrivingChat((now) => (now === view.id ? '' : now))
 				// The person went on from the home meanwhile: it stays, over the chat's tab.
@@ -7958,7 +8067,7 @@ export function App({
 			setOut,
 			turnBack,
 			api,
-			onAction,
+			bringToFront,
 			windowId,
 			readBox,
 			carryPendingDraft,
@@ -7985,14 +8094,10 @@ export function App({
 		paneWay.current.shows('', view.id)
 		if (leaving || activeTerminal) {
 			// Until the host has moved it back, the tab it shows in between is not opened.
-			bringing.current = view.id
-			void onAction({ kind: 'activate', groupId: context.current.group.id, tabId: view.id })
-				.catch((failure) => showError(failure, 'switch tabs'))
-				.finally(() => {
-					if (bringing.current !== view.id) return
-					bringing.current = ''
-					setRestoreAsked((asked) => asked + 1)
-				})
+			void bringToFront('activate', view.id).then(
+				() => setRestoreAsked((asked) => asked + 1),
+				(failure) => showError(failure, 'switch tabs'),
+			)
 		}
 		turnBack(generation)
 		input.current?.focus()
@@ -8197,6 +8302,13 @@ export function App({
 			projectsLoaded && catalogueReady && catalogueOwner.current?.projects === projects,
 		)
 	}, [projectsLoaded, catalogueReady, catalogueEpoch, projects, conversations])
+	// Before the tab in front is looked at below: these tabs are the ones of the answer.
+	useEffect(() => {
+		if (!brought || bringing.current !== brought) return
+		bringing.current = undefined
+		// It went to another pane: the tab that stays in front here was not looked at meanwhile.
+		if (context.current.group.activeTabId !== brought.id) setRestoreAsked((asked) => asked + 1)
+	}, [brought])
 	useEffect(() => {
 		void metadataEpoch
 		void restoreAsked
@@ -8278,7 +8390,7 @@ export function App({
 		if (owed && !owed.home) return
 		// A press on another conversation is on its way: the tab still in front is the one it leaves,
 		// and opening that one here would undo the press.
-		if (bringing.current && bringing.current !== target) return
+		if (bringing.current && bringing.current.id !== target) return
 		// A deliberate navigation is under way (opening a Pal, adding a project): re-opening the
 		// tab in front now would start a newer navigation and silently abandon that one. The
 		// effect runs again when it ends.
@@ -11058,7 +11170,7 @@ export function App({
 		if (pending?.owner === target) tracked = addPaste(tracked, value, pending.start, pending.text)
 		if (tracked.length) pasteRanges.current.set(target, tracked)
 		else pasteRanges.current.delete(target)
-		if (dictation.current?.owner === target)
+		if (dictation.current?.box === target)
 			dictation.current.take.follow(
 				readReferenceDraft(value).text,
 				typeof edit === 'object' && edit !== REPLACED && !edit.unplaced ? edit.start : undefined,
@@ -11110,17 +11222,24 @@ export function App({
 		}
 	}
 	dictationRef.current = {
-		begin: (owner) => {
-			const { text } = readReferenceDraft(draftsRef.current[owner] ?? '')
-			dictation.current = { owner, take: new DictationTake(text) }
-			if (owner === draftOwner) input.current?.focus()
+		begin: (place) => {
+			// Where typed words are held apart for what is opening, dictated ones are held with them, and
+			// the take listens under the pane's name, which is still its own once that has opened.
+			const ahead = typedAhead.shownIn(place)
+			const owner = ahead ? paneOwner : place
+			const box = ahead ?? place
+			const { text } = readReferenceDraft(draftsRef.current[box] ?? '')
+			dictation.current = { owner, box, take: new DictationTake(text) }
+			if (box === boxOwner) input.current?.focus()
+			return owner
 		},
 		write: (owner, words) => {
 			const running = dictation.current
 			if (running?.owner !== owner) return
-			const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			const at = running.box
+			const { text, references } = readReferenceDraft(draftsRef.current[at] ?? '')
 			// The box on screen says where the caret is, once it shows what was written last.
-			const box = owner === draftOwner && input.current?.value === text ? input.current : null
+			const box = at === boxOwner && input.current?.value === text ? input.current : null
 			const start = box ? box.selectionStart : (running.caret ?? text.length)
 			const written = running.take.write(text, start, box ? box.selectionEnd : start, words)
 			const next = formatReferenceDraft(written.text, references)
@@ -11133,34 +11252,38 @@ export function App({
 				return
 			}
 			running.caret = written.caret
-			if (owner === draftOwner) dictationCaret.current = written.caret
-			changeDraft(owner, next, { kind: 'other', start })
+			if (at === boxOwner) dictationCaret.current = written.caret
+			changeDraft(at, next, { kind: 'other', start }, !at.startsWith(AHEAD_BOX))
 		},
 		tidy: (owner, words) => {
 			const running = dictation.current
 			if (running?.owner !== owner) return
-			const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			const at = running.box
+			const { text, references } = readReferenceDraft(draftsRef.current[at] ?? '')
 			const written = running.take.replace(text, words)
 			if (!written) return
 			const next = formatReferenceDraft(written.text, references)
 			// Words that no longer fit stay as they were said, which did.
 			if (next.length > DRAFT_LIMIT) return
 			running.caret = written.caret
-			if (owner === draftOwner) dictationCaret.current = written.caret
-			changeDraft(owner, next, { kind: 'other', start: written.start })
+			if (at === boxOwner) dictationCaret.current = written.caret
+			changeDraft(at, next, { kind: 'other', start: written.start }, !at.startsWith(AHEAD_BOX))
 		},
 		remove: (owner) => {
 			const running = dictation.current
 			dictation.current = undefined
 			if (running?.owner !== owner) return
-			const { text, references } = readReferenceDraft(draftsRef.current[owner] ?? '')
+			const at = running.box
+			const { text, references } = readReferenceDraft(draftsRef.current[at] ?? '')
 			const cleared = running.take.remove(text)
 			if (cleared.caret === undefined) return
-			if (owner === draftOwner) dictationCaret.current = cleared.caret
-			changeDraft(owner, formatReferenceDraft(cleared.text, references), {
-				kind: 'removed',
-				start: cleared.caret,
-			})
+			if (at === boxOwner) dictationCaret.current = cleared.caret
+			changeDraft(
+				at,
+				formatReferenceDraft(cleared.text, references),
+				{ kind: 'removed', start: cleared.caret },
+				!at.startsWith(AHEAD_BOX),
+			)
 		},
 	}
 	/** What an add found that is not a copy: files are named in the draft, outside folders said. */
@@ -12460,7 +12583,8 @@ export function App({
 								!attached.loaded ||
 								savedSettings.loading ||
 								harnessBusy
-							? asSent('Still getting ready. Press Enter again in a moment.')
+							? (palUnread && palsError) ||
+								asSent('Still getting ready. Press Enter again in a moment.')
 							: attached.isBusy(draftOwner)
 								? asSent('Files are still being added. Press Enter again in a moment.')
 								: (unreachable ??
@@ -12483,6 +12607,8 @@ export function App({
 				// A message that cannot go takes what waited behind it along: nothing sends by itself.
 				endPress(draftOwner)
 				notify(refusal, { tone: 'warning' })
+				// Read again, so that the next Enter can go without leaving the conversation first.
+				if (palUnread) setPalsRetry((value) => value + 1)
 				return
 			}
 			// Written in or given a file since: Enter was not pressed on what the box holds now.
@@ -14169,7 +14295,7 @@ export function App({
 	/** Why words cannot be sent from here just now; nothing when they can. */
 	const sendRefusal = () =>
 		!choice.provider || !providerReady
-			? 'No model is connected. Connect one first.'
+			? (palUnread && palsError) || 'No model is connected. Connect one first.'
 			: !autoRouting.active && blockedFor(choice)
 				? modelRefusal(activeProviders)
 				: context.current.frozen ||
@@ -16716,23 +16842,31 @@ export function App({
 			projectLanding.current?.session === sessionId &&
 			projectLanding.current.generation === navigation.current,
 	})
-	const rememberedRows = sidebarStart?.snapshot?.conversations
-	const shownRows = useRef<ConversationView[]>([])
-	const sidebarRows = stableConversationRows(
-		withRememberedRows(
-			withLocalActivity(conversations, localActivity).filter(
-				(view) =>
-					view.palId || view.title !== 'New conversation' || threads[view.id]?.messages.length,
-			),
-			rememberedRows ?? [],
-			lists,
-			projects,
-			removedCatalogue,
+	const [rememberedRows] = useState(() =>
+		withFrontRow(
+			sidebarStart?.snapshot?.conversations,
+			sidebarStart?.tabs.find((view) => view.id === group.activeTabId),
 		),
+	)
+	const shownRows = useRef<ConversationView[]>([])
+	const listedRows = withRememberedRows(
+		withLocalActivity(conversations, localActivity).filter(
+			(view) =>
+				view.palId || view.title !== 'New conversation' || threads[view.id]?.messages.length,
+		),
+		rememberedRows ?? [],
+		lists,
+		projects,
+		removedCatalogue,
+	)
+	const sidebarRows = stableConversationRows(
+		listedRows,
 		shownRows.current,
 		deliveredKeys.current,
 		sidebarSettled.current || sidebarTouched.current,
 	)
+	// The tab a start brings back is the one in front before it has been read.
+	const sidebarSession = sessionId || (restoreHold ? group.activeTabId : '')
 	useLayoutEffect(() => {
 		shownRows.current = sidebarRows
 		quietSidebarMotion.current = false
@@ -16810,9 +16944,11 @@ export function App({
 					return project && !project.missing
 				}).length
 			: sidebarStart?.snapshot?.archivedCount
-	// The picture for the next start, once the lists have settled; main keeps it on disk.
+	// The picture for the next start; main keeps it on disk. A project that has not answered yet keeps
+	// what was remembered of it, so one slow folder does not hold back what changed in the others.
+	const arrangement = useSidebarArrangement()
 	const snapshotText =
-		sidebarSettled.current && !palsLoading
+		(sidebarSettled.current || (projectsLoaded && rememberedRows)) && !palsLoading
 			? JSON.stringify({
 					v: 1,
 					// A Pals read that failed says nothing about which Pals exist; last time's stand.
@@ -16825,10 +16961,15 @@ export function App({
 								paused,
 							})),
 					conversations: snapshotConversations(
-						rowsToRemember(sidebarRows, rememberedRows ?? [], lists, removedCatalogue),
+						rowsToRemember(listedRows, rememberedRows ?? [], lists, removedCatalogue),
 						projects,
+						new Set([
+							sidebarSession,
+							...arrangement.sections.flatMap((section) => section.conversations),
+						]),
 					),
 					expandedProjects,
+					olderProjects: projects.map((item) => item.id).filter((id) => olderProjects.has(id)),
 					...(archivedCount !== undefined ? { archivedCount } : {}),
 				} satisfies SidebarSnapshot)
 			: ''
@@ -17614,7 +17755,7 @@ export function App({
 									computerUse={computerUseLauncher}
 								/>
 							}
-							newActive={newScreenIsOpen}
+							newActive={newScreenIsOpen && !restoreHold}
 							projectsRow={
 								<ProjectsSidebarRow
 									active={railSection === 'projects'}
@@ -17651,7 +17792,7 @@ export function App({
 							onSectionCollapsedChange={setSectionCollapsed}
 							initialExpandedProjects={initialExpanded}
 							onExpandedProjectsChange={reportExpanded}
-							quietMotion={() => quietSidebarMotion.current}
+							quietMotion={() => quietSidebarMotion.current || !personActed()}
 							startSettled={sidebarSettled.current}
 							projects={projects.filter(
 								(item) => !item.palId && (!hiddenProjects.has(item.id) || item.id === project?.id),
@@ -17680,9 +17821,10 @@ export function App({
 							}
 							conversations={sidebarRows}
 							projectId={palsPage ? '' : projectId}
-							sessionId={palsPage ? '' : sessionId}
+							sessionId={palsPage ? '' : sidebarSession}
 							conversationCollection={conversationCollection}
 							rowActions={sidebarRowActions}
+							onPress={readAhead}
 							onOpenElsewhere={openRowElsewhere}
 							threads={threads}
 							backgroundWork={backgroundWork}
@@ -18538,6 +18680,7 @@ export function App({
 							{taskCard}
 							{historyPending &&
 								!restoreBox &&
+								!early &&
 								(historyDisplay?.refreshing ? (
 									<output className="conversation-loading" aria-live="polite">
 										<LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
@@ -19050,7 +19193,11 @@ export function App({
 								pluginsSupported={!palConversation}
 								toolsAvailable={palCanWork}
 								blockedNotice={
-									pal?.paused ? `${pal.name} is paused. Resume ${pal.name} to chat.` : undefined
+									pal?.paused
+										? `${pal.name} is paused. Resume ${pal.name} to chat.`
+										: palUnread
+											? palsError
+											: undefined
 								}
 								draftDisabled={!aheadKey && composerDraftDisabled}
 								arriving={Boolean(aheadKey)}

@@ -316,6 +316,8 @@ const WIRE_VALUE_FILES = [
 	'packages/sdk/src/types/provider/config.ts',
 	'packages/sdk/src/types/computer-use/index.ts',
 	'packages/sdk/src/tools/builtins/computer-use.ts',
+	// The same tool's lists of applications by the names a host reports, in a file of their own.
+	'packages/sdk/src/tools/builtins/computer-use-rules.ts',
 	// Image sizing tables keyed by model-family id: the screenshot tier the
 	// computer-use tool fits to, and the visual token estimate that reads it.
 	// Both are model-id tables, the same category as the context-window table.

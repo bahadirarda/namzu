@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { ConversationUnreadView, DesktopEvent } from '../shared/protocol.js'
+import { sidebarSeed } from './startup-restore.js'
 
 export interface ConversationUnreadApi {
 	conversationUnread?(): Promise<ConversationUnreadView>
@@ -21,7 +22,15 @@ export class ConversationUnreadStore {
 	private started = false
 	private stop: (() => void) | undefined
 
-	constructor(private readonly api: ConversationUnreadApi) {}
+	/** `seed` is what main held as the page loaded, so the first frame already has the marks. */
+	constructor(
+		private readonly api: ConversationUnreadApi,
+		seed?: ConversationUnreadView,
+	) {
+		if (!seed) return
+		this.ids = new Set(seed.ids)
+		this.sequence = seed.sequence
+	}
 
 	snapshot = (): ReadonlySet<string> => this.ids
 
@@ -73,7 +82,7 @@ const stores = new WeakMap<object, ConversationUnreadStore>()
 export function conversationUnreadStore(api: ConversationUnreadApi): ConversationUnreadStore {
 	let store = stores.get(api)
 	if (!store) {
-		store = new ConversationUnreadStore(api)
+		store = new ConversationUnreadStore(api, sidebarSeed()?.unread)
 		stores.set(api, store)
 	}
 	return store

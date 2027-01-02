@@ -7,6 +7,7 @@ import {
 	dimHex,
 	drawsMenuButton,
 	resolveWindowAppearance,
+	savedAppearanceSetting,
 	scrimStrength,
 	windowAppearanceSetting,
 	windowCaptionColors,
@@ -89,6 +90,11 @@ describe('the Appearance setting reaches the main process as written', () => {
 			expect(windowAppearanceSetting(value)).toBe(value)
 		for (const value of ['auto', '', null, undefined, 3])
 			expect(() => windowAppearanceSetting(value)).toThrow('Unknown window appearance')
+	})
+	it('reads the saved one as the page does, dark with none or an unknown one', () => {
+		for (const value of ['system', 'light', 'dark'] as const)
+			expect(savedAppearanceSetting(value)).toBe(value)
+		for (const value of ['auto', '', undefined]) expect(savedAppearanceSetting(value)).toBe('dark')
 	})
 	it('follows the device while System is chosen, so a Windows change repaints the title bar', () => {
 		expect(resolveWindowAppearance('system', true)).toBe('dark')

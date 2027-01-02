@@ -7,6 +7,7 @@ import {
 	firstPiece,
 	holdsTurnsBack,
 	nextPiece,
+	pauseTurns,
 	turnsAreHeldBack,
 	turnsHeldBack,
 } from './transcript-tail.js'
@@ -18,13 +19,22 @@ const update = (update: Extract<DesktopEvent, { kind: 'update' }>['update']): De
 	update,
 })
 
-/** A made-up conversation of `count` finished turns, each reply about `words` characters long. */
-function conversation(count: number, words = 400) {
+/** A made-up conversation of `count` finished turns, each reply `words`, or that many characters. */
+function conversation(count: number, words: number | string = 400) {
 	let thread: ThreadState = emptyThread()
 	for (let turn = 1; turn <= count; turn++) {
-		thread = applyEvent(thread, { kind: 'prompt', sessionId: 's', prompt: `question ${turn}` })
-		thread = applyEvent(thread, { kind: 'state', sessionId: 's', running: true, queued: [] })
-		const reply = 'a'.repeat(words)
+		thread = applyEvent(thread, {
+			kind: 'prompt',
+			sessionId: 's',
+			prompt: `question ${turn}`,
+		})
+		thread = applyEvent(thread, {
+			kind: 'state',
+			sessionId: 's',
+			running: true,
+			queued: [],
+		})
+		const reply = typeof words === 'string' ? words : 'a'.repeat(words)
 		thread = applyEvent(thread, update({ kind: 'agent_message_chunk', text: reply }))
 		// The end of a turn carries the reply as it was saved.
 		thread = applyEvent(
@@ -50,6 +60,20 @@ describe('turnsHeldBack', () => {
 		const long = conversation(400, 6000)
 		expect(400 - turnsHeldBack(long.thread, long.turns, 800)).toBe(2)
 		expect(400 - turnsHeldBack(thread, turns, 1600)).toBe(19)
+	})
+
+	it('counts the lines a reply is drawn in, and not those it is only written in', () => {
+		const drawn = (reply: string) => {
+			const { thread, turns } = conversation(400, reply)
+			return 400 - turnsHeldBack(thread, turns, 800)
+		}
+		// 80px and the question's line leave ten items of 18px: 278px a turn.
+		expect(drawn('- item\n'.repeat(10))).toBe(6)
+		// One paragraph, however it was broken up: 116px a turn.
+		expect(drawn('word\n'.repeat(10))).toBe(14)
+		// The line under a table's head is not drawn; code counts up to ten lines.
+		expect(drawn(`| a | b |\n| --- | --- |\n${'| 1 | 2 |\n'.repeat(9)}`)).toBe(6)
+		expect(drawn(`\`\`\`\n${'x\n'.repeat(200)}\`\`\``)).toBe(6)
 	})
 
 	it('draws from the turn before the message the reader was on', () => {
@@ -102,5 +126,29 @@ describe('what looks for a turn that is still to be drawn', () => {
 		drawEveryTurn(view)
 		expect(drawn).toEqual(['here'])
 		overElsewhere()
+	})
+})
+
+describe('pauseTurns', () => {
+	it('lets the earlier turns inside a pane wait, until its opening is over', () => {
+		const here = {} as Element
+		const elsewhere = {} as Element
+		const pane = { contains: (node: unknown) => node === here } as Element
+		const told: string[] = []
+		const holder = (name: string) => () => {
+			told.push(`${name} waits`)
+			return () => void told.push(`${name} goes on`)
+		}
+		const releases = [
+			holdsTurnsBack(here, () => {}, holder('here')),
+			holdsTurnsBack(elsewhere, () => {}, holder('elsewhere')),
+		]
+		const resume = pauseTurns(pane)
+		expect(told).toEqual(['here waits'])
+		resume()
+		expect(told).toEqual(['here waits', 'here goes on'])
+		for (const release of releases) release()
+		pauseTurns(pane)()
+		expect(told).toHaveLength(2)
 	})
 })

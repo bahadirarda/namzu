@@ -18,7 +18,8 @@ import {
  * is shared with `folder-settings.ts` and a test compares it with the CLI's source.
  *
  * `parts` keeps one hash per piece so a change can be named, not only noticed. A link records its target and
- * the content behind it; a part too large to read is reported changed every time.
+ * the content behind it. A file past what is read (`READ_BYTES`, `READ_FILES`) is compared by its size,
+ * modification time and change time, which no write leaves as they were.
  */
 export interface FolderFingerprint {
 	algo: 'sha256'
@@ -26,10 +27,18 @@ export interface FolderFingerprint {
 	parts: Record<string, string>
 }
 
-/** Past these the content is not read; the part is then reported as changed every time. */
-const FILE_CAP = 64 * 1024 * 1024
-const BYTES_CAP = 256 * 1024 * 1024
-const ENTRIES = 20000
+/**
+ * How much of the settings trees is read for one fingerprint, so that a very big folder costs no
+ * more at each opening than these. What instructs the model (commands, agents, each `SKILL.md`)
+ * has as much again to itself, so that other files never use it up.
+ */
+const READ_BYTES = 64 * 1024 * 1024
+const READ_FILES = 4000
+const INSTRUCTION_BYTES = 4 * 1024 * 1024
+/** Entries listed at all; a part past them cannot be compared and is reported changed every time. */
+const ENTRIES = 100_000
+/** A tree with more entries at its top than this is one part, so the stored record stays small. */
+const PARTS = 20000
 const CONFIG_BYTES = 32 * 1024 * 1024
 const TREES = ['commands', 'plugins', 'skills', 'agents'] as const
 
@@ -38,7 +47,7 @@ function sha(text: string | Buffer): string {
 }
 
 /**
- * A part that cannot be checked (too large, too many entries). A fresh value each time, so it
+ * A part that cannot be checked (too many entries, links too deep, a settings file too large). A fresh value each time, so it
  * never equals a stored one and the folder is asked about instead of trusted unseen.
  */
 function uncheckable(): string {
@@ -62,18 +71,38 @@ function stable(value: unknown): string {
 	return JSON.stringify(value) ?? 'null'
 }
 
+/** What is left of one fingerprint's limits, and whether the part in hand went past one. */
 interface Walk {
-	budget: number
+	read: { bytes: number; files: number }
+	instructions: { bytes: number; files: number }
 	seen: number
 	over: boolean
 }
 
-async function hashFile(path: string, size: number, hash: Hash, walk: Walk): Promise<void> {
-	if (size > FILE_CAP || size > walk.budget) {
-		walk.over = true
+function newWalk(bytes = READ_BYTES): Walk {
+	return {
+		read: { bytes, files: READ_FILES },
+		instructions: { bytes: READ_BYTES, files: READ_FILES },
+		seen: 0,
+		over: false,
+	}
+}
+
+async function hashFile(
+	path: string,
+	info: { size: number; mtimeMs: number; ctimeMs: number },
+	hash: Hash,
+	walk: Walk,
+	instructs: boolean,
+): Promise<void> {
+	const left = instructs && info.size <= INSTRUCTION_BYTES ? walk.instructions : walk.read
+	if (info.size > left.bytes || left.files <= 0) {
+		hash.update(`big:${info.size}:${info.mtimeMs}:${info.ctimeMs}`)
 		return
 	}
-	walk.budget -= size
+	left.bytes -= info.size
+	left.files--
+	hash.update(`file:${info.size}:`)
 	try {
 		await pipeline(createReadStream(path), async (source) => {
 			for await (const chunk of source) hash.update(chunk as Buffer)
@@ -85,9 +114,15 @@ async function hashFile(path: string, size: number, hash: Hash, walk: Walk): Pro
 
 /**
  * Hash one entry by what it holds. A link records where it points and then what is behind
- * it, since the CLI reads through links.
+ * it, since the CLI reads through links. `instructs` marks a file the model is told by.
  */
-async function hashEntry(path: string, walk: Walk, hash: Hash, depth: number): Promise<void> {
+async function hashEntry(
+	path: string,
+	walk: Walk,
+	hash: Hash,
+	depth: number,
+	instructs = false,
+): Promise<void> {
 	let info: Awaited<ReturnType<typeof lstat>>
 	try {
 		info = await lstat(path)
@@ -114,7 +149,7 @@ async function hashEntry(path: string, walk: Walk, hash: Hash, depth: number): P
 			hash.update('dangling')
 			return
 		}
-		await hashEntry(real, walk, hash, depth + 1)
+		await hashEntry(real, walk, hash, depth + 1, instructs)
 		return
 	}
 	if (info.isDirectory()) {
@@ -136,15 +171,15 @@ async function hashEntry(path: string, walk: Walk, hash: Hash, depth: number): P
 				return
 			}
 			hash.update(`${name}=`)
-			await hashEntry(join(path, name), walk, hash, depth)
+			const told = instructs || name === 'SKILL.md' || name === 'settings.json'
+			await hashEntry(join(path, name), walk, hash, depth, told)
 			hash.update('\0')
 		}
 		hash.update('}')
 		return
 	}
 	if (info.isFile()) {
-		hash.update(`file:${info.size}:`)
-		await hashFile(path, info.size, hash, walk)
+		await hashFile(path, info, hash, walk, instructs)
 		return
 	}
 	hash.update('other')
@@ -154,16 +189,18 @@ async function treeParts(
 	directory: string,
 	prefix: string,
 	parts: Record<string, string>,
+	walk: Walk,
+	instructs = false,
 ): Promise<void> {
-	const walk: Walk = { budget: BYTES_CAP, seen: 0, over: false }
+	walk.over = false
 	const kind = await entryKind(directory)
 	if (kind === undefined) return
-	if (kind === 'link') {
+	const whole = async () => {
 		const hash = createHash('sha256')
-		await hashEntry(directory, walk, hash, 0)
+		await hashEntry(directory, walk, hash, 0, instructs)
 		parts[prefix] = walk.over ? uncheckable() : hash.digest('hex')
-		return
 	}
+	if (kind === 'link') return whole()
 	if (kind !== 'directory') return
 	let top: string[]
 	try {
@@ -172,15 +209,12 @@ async function treeParts(
 		parts[prefix] = 'unreadable'
 		return
 	}
-	if (top.length > ENTRIES) {
-		parts[prefix] = uncheckable()
-		return
-	}
+	if (top.length > PARTS) return whole()
 	for (const name of top) {
 		const hash = createHash('sha256')
-		await hashEntry(join(directory, name), walk, hash, 0)
+		walk.over = false
+		await hashEntry(join(directory, name), walk, hash, 0, instructs || name === 'SKILL.md')
 		parts[`${prefix}/${name}`] = walk.over ? uncheckable() : hash.digest('hex')
-		if (walk.over) walk.over = false
 	}
 }
 
@@ -197,10 +231,10 @@ async function configParts(
 	const kind = await entryKind(path)
 	if (kind !== 'link' && kind !== 'file') return
 	// Through a link too: the CLI reads the file it points at.
-	const walk: Walk = { budget: CONFIG_BYTES, seen: 0, over: false }
+	const walk = newWalk(CONFIG_BYTES)
 	if (kind === 'link') {
 		const hash = createHash('sha256')
-		await hashEntry(path, walk, hash, 0)
+		await hashEntry(path, walk, hash, 0, true)
 		parts[prefix] = walk.over ? uncheckable() : `link:${hash.digest('hex')}`
 	}
 	try {
@@ -231,8 +265,9 @@ export async function folderFingerprint(folder: string): Promise<FolderFingerpri
 	const parts: Record<string, string> = {}
 	await configParts(join(folder, CONFIG_FILE), 'config', parts)
 	const state = join(folder, '.namzu')
+	// One set of limits for the whole folder: plugins are read before the skills' own files.
+	const walk = newWalk()
 	if ((await entryKind(state)) === 'link') {
-		const walk: Walk = { budget: BYTES_CAP, seen: 0, over: false }
 		const hash = createHash('sha256')
 		await hashEntry(state, walk, hash, 0)
 		parts['.namzu'] = walk.over ? uncheckable() : `link:${hash.digest('hex')}`
@@ -240,11 +275,18 @@ export async function folderFingerprint(folder: string): Promise<FolderFingerpri
 		// The local settings file is left out on purpose: Namzu writes a remembered answer to it,
 		// and a git pull cannot change it, so it is no reason to ask about the folder again.
 		await configParts(join(state, 'settings.json'), 'settings', parts)
-		for (const tree of TREES) await treeParts(join(state, tree), tree, parts)
+		for (const tree of TREES)
+			await treeParts(
+				join(state, tree),
+				tree,
+				parts,
+				walk,
+				tree === 'commands' || tree === 'agents',
+			)
 	}
 	// The other two folders a project's skills load from, whose hooks start once the skill is used.
-	await treeParts(join(folder, '.agents', 'skills'), 'agents-skills', parts)
-	await treeParts(join(folder, 'skills'), 'legacy-skills', parts)
+	await treeParts(join(folder, '.agents', 'skills'), 'agents-skills', parts, walk)
+	await treeParts(join(folder, 'skills'), 'legacy-skills', parts, walk)
 	const digest = sha(
 		Object.keys(parts)
 			.sort()

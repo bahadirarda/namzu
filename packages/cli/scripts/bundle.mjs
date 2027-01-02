@@ -25,6 +25,7 @@ import { directImports } from './bundle-barrels.mjs'
 import { filesRead, mergeChunks, nameByContent, startGroups } from './bundle-merge.mjs'
 import { applyEdits, asciiRegexEdits } from './bundle-edits.mjs'
 import { originalModulePath, productionDefine } from './bundle-options.mjs'
+import { zodInEnglishOnly } from './bundle-zod.mjs'
 import { external } from './externals.mjs'
 
 const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -233,7 +234,7 @@ const result = await build({
 	banner: {
 		js: "import { createRequire as __namzuCreateRequire } from 'node:module';\nconst require = __namzuCreateRequire(import.meta.url);",
 	},
-	plugins: [thirdParty, sources, parserOnFirstUse],
+	plugins: [thirdParty, sources, parserOnFirstUse, zodInEnglishOnly()],
 	jsx: 'automatic',
 	define: productionDefine,
 	tsconfig: join(pkgDir, 'tsconfig.json'),
@@ -280,7 +281,7 @@ const START_MODULES = [
 	'src/config/session-options.ts',
 	'src/tui/index.tsx',
 ]
-const START_MAX_BYTES = 12_400_000
+const START_MAX_BYTES = 11_950_000
 // The same start, counted in files once the chunks read together are joined.
 const START_MAX_FILES = 50
 // What the engine the desktop app runs (`acp --desktop`) reads before the app can use it, held the
@@ -299,12 +300,16 @@ const ENGINE_MODULES = [
 	// The one engine that runs the schedules.
 	'src/commands/desktop-scheduler.ts',
 ]
-const ENGINE_MAX_BYTES = 12_200_000
+const ENGINE_MAX_BYTES = 11_550_000
 const ENGINE_MAX_FILES = 50
 // Bundled code that neither start has a use for: the library each is in, and who loads it.
 const NOT_BUNDLED_IN_START = [
 	[/node_modules\/undici\//, 'undici is loaded by the first socket or proxy that needs it'],
 	[/node_modules\/acorn\//, 'the hook module parser is required by the first module it reads'],
+	[
+		/sdk\/dist\/tools\/builtins\/computer-use\.js$/,
+		'the computer_use tool is loaded when a session builds it (integrations/computer-use/tool.ts)',
+	],
 	[/node_modules\/@modelcontextprotocol\/client\//, 'the MCP OAuth library is loaded by a saved sign-in'],
 	// Zen's model list and catalogue are read at start; its client is a driver like the others.
 	[

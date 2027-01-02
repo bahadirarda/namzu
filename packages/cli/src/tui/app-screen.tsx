@@ -102,7 +102,7 @@ import { presetProblem } from './presets.js'
 import { optionsFor } from './rewind.js'
 import { EFFORT_LIST_HINTS, modelPanelHints } from './scope-choice.js'
 import { SecretPrompt } from './secret-prompt.js'
-import { PANE_GAP, paneColumns } from './side-pane/side-pane.js'
+import { PANE_GAP } from './side-pane/side-pane.js'
 import { listedCommands } from './slashCommands.js'
 import { StatusLineRows } from './status-line/StatusLineRows.js'
 import { CLOSING_GLYPH } from './system-rows.js'
@@ -616,7 +616,7 @@ export function appScreen(app: AppScreenScope) {
 	)
 	const paneHasKeys = panePlace !== 'away' && sidePane.state?.focused === true && !sideChatActive
 	const screenColumns = Math.max(4, terminal.columns - SCREEN_MARGIN)
-	const paneWidth = panePlace === 'over' ? screenColumns : paneColumns(terminal.columns)
+	const paneWidth = panePlace === 'over' ? screenColumns : sidePane.width(terminal.columns)
 	const PaneView = panePlace === 'away' ? undefined : sidePane.state?.View
 	// What the footer's right end says, in order: the exit reminder, an
 	// immediate notice (it covers the pause and phase hints for its few

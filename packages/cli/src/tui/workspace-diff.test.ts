@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
 import {
 	type ChangeSet,
+	REFUSED_NOTICE,
 	mergeRepositoryChanges,
 	parsePatch,
 	renderChanges,
@@ -90,6 +99,97 @@ describe('workspaceDiff', () => {
 		expect(diff.files).toMatchObject([
 			{ path: 'kept.txt', hunks: [{ lines: ['-original', '+changed'] }] },
 		])
+	})
+
+	it('names a file the rules refuse and keeps none of its lines', async () => {
+		const dir = repo()
+		for (const name of ['kept.env', 'moved.env']) {
+			writeFileSync(join(dir, name), `old secret of ${name}\n`.repeat(20))
+		}
+		git(dir, 'add', '.')
+		git(dir, 'commit', '-qm', 'secrets')
+		writeFileSync(join(dir, 'kept.env'), 'a new secret\n')
+		git(dir, 'mv', 'moved.env', 'moved.txt')
+		writeFileSync(join(dir, 'moved.txt'), `${'old secret of moved.env\n'.repeat(20)}one more\n`)
+		git(dir, 'add', 'moved.txt')
+		writeFileSync(join(dir, 'new.env'), 'an untracked secret\n')
+		writeFileSync(join(dir, 'kept.txt'), 'changed\n')
+
+		const set = await workspaceDiff(dir, {
+			mayRead: (path) => (path.endsWith('.env') ? 'refused' : null),
+		})
+		if (set.kind !== 'changes') throw new Error(set.reason)
+		expect(JSON.stringify(set)).not.toContain('secret')
+		expect(set.files.map(({ path, notice, hunks }) => [path, notice, hunks.length])).toEqual([
+			['kept.env', REFUSED_NOTICE, 0],
+			['kept.txt', undefined, 1],
+			['moved.txt', REFUSED_NOTICE, 0],
+			['new.env', REFUSED_NOTICE, 0],
+		])
+	})
+
+	it('leaves the index alone when files were only touched, and names none of them', async () => {
+		const dir = repo()
+		for (const name of ['touched.bin', 'changed.bin', 'moved.bin', 'gone.bin']) {
+			writeFileSync(join(dir, name), `${name}\0`.repeat(20))
+		}
+		git(dir, 'add', '.')
+		git(dir, 'commit', '-qm', 'pictures')
+		writeFileSync(join(dir, 'changed.bin'), 'other\0bytes')
+		git(dir, 'mv', 'moved.bin', 'renamed.bin')
+		git(dir, 'rm', '-q', 'gone.bin')
+		const earlier = new Date(Date.now() - 60_000)
+		for (const name of ['kept.txt', 'touched.bin']) utimesSync(join(dir, name), earlier, earlier)
+		const index = join(dir, '.git', 'index')
+		const before = { file: statSync(index).ino, bytes: readFileSync(index) }
+
+		const paths = ['changed.bin', 'gone.bin', 'renamed.bin']
+		expect((await changes(dir)).files.map(({ path }) => path)).toEqual(paths)
+		const named = await workspaceDiff(dir, { bodies: false })
+		expect(named).toMatchObject({ files: paths.map((path) => ({ path, hunks: [] })) })
+		expect(named).not.toHaveProperty('partial')
+		expect(statSync(index).ino).toBe(before.file)
+		expect(readFileSync(index).equals(before.bytes)).toBe(true)
+	})
+
+	it('leaves the keyboard its turn after each file the rules are asked about', async () => {
+		const dir = repo()
+		for (const name of ['a.env', 'b.env']) writeFileSync(join(dir, name), 'x\n')
+		git(dir, 'add', '.')
+		git(dir, 'commit', '-qm', 'more')
+		for (const name of ['a.env', 'b.env', 'c.env', 'd.env']) {
+			writeFileSync(join(dir, name), 'changed\n')
+		}
+		let turn = 0
+		let going = true
+		const count = () => {
+			turn += 1
+			if (going) setImmediate(count)
+		}
+		count()
+		const asked: number[] = []
+		await workspaceDiff(dir, {
+			mayRead: () => {
+				asked.push(turn)
+				return 'refused'
+			},
+		})
+		going = false
+		expect(asked).toHaveLength(4)
+		expect(new Set(asked).size).toBe(4)
+	})
+
+	it('starts no git once nobody waits for the answer', async () => {
+		const dir = repo()
+		writeFileSync(join(dir, 'kept.txt'), 'changed\n')
+		const stop = new AbortController()
+		const stopped = workspaceDiff(dir, { signal: stop.signal })
+		stop.abort()
+		expect(await stopped).toMatchObject({ kind: 'unavailable' })
+		expect(await workspaceDiff(dir, { signal: stop.signal })).toMatchObject({
+			kind: 'unavailable',
+			reason: expect.stringContaining('stopped'),
+		})
 	})
 
 	it('lists an untracked file, which no diff would show', async () => {

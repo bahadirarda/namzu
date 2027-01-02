@@ -1,5 +1,7 @@
 /** What a sent line does: a slash command, a shell line, or a message for the model. */
 
+import { resolve } from 'node:path'
+
 import {
 	CompactionRefusedError,
 	HostCommandRegistry,
@@ -58,6 +60,7 @@ import {
 	memorySwitch,
 } from '../memory/screen-rows.js'
 import { appendMemoryWithStatus } from '../memory/store.js'
+import { readRefusal } from '../permissions/image-read.js'
 import { rememberFolder } from '../permissions/local-folders.js'
 import { LOCAL_SETTINGS_FILE } from '../permissions/local-settings.js'
 import { permissionsForAllows } from '../permissions/session-allow.js'
@@ -74,7 +77,6 @@ import { SKILL_CREATOR_SKILL, learnSkillPrompt, newSkillPrompt } from '../skills
 import { NO_SKILLS_FOUND, discoverSkills, renderSkillRoster } from '../skills/store.js'
 import { loadTypedCommand } from '../skills/typed-command-load.js'
 import { type ComposerSubmitMode, type SubmitMeta, suggestionWindowSize } from './Composer.js'
-import type { DiffSource } from './DiffScreen.js'
 import { shellRunningView } from './ShellRunning.js'
 import { messageCollapses } from './Transcript.js'
 import { agentViewCommandClass } from './agent-view-commands.js'
@@ -112,6 +114,7 @@ import {
 	copyTargetsForResponse,
 } from './copy-targets.js'
 import { recordSentPrompt } from './cross-session-history.js'
+import type { DiffSource } from './diff-body.js'
 import { type EditorMode, describeEditorMode, saveEditorMode } from './editor-mode.js'
 import { ExternalEditorError } from './external-editor.js'
 import { openFolders } from './folders-panel.js'
@@ -438,6 +441,7 @@ type HandleSubmitScope = Pick<
 	| 'rawOutput'
 	| 'setRawOutput'
 	| 'setDiffScreen'
+	| 'sidePane'
 	| 'modelHistoryRef'
 	| 'palDefinitionRef'
 	| 'setHistory'
@@ -669,6 +673,7 @@ export function handleSubmitIn(
 	const { initialCtx, personShell, tipHistory, trustedCwdRef, ctx, ctxRef, overviewRef } = app
 	const { mentionAccess, terminal, fullscreenOn, lastAssistantMessage } = app
 	const { lastCompletedOutputRef, setMessages, rawOutput, setRawOutput, setDiffScreen } = app
+	const { sidePane } = app
 	const { modelHistoryRef, palDefinitionRef, setHistory, state, setState, phase, setPhase } = app
 	const { phaseRef, startupOpenRef, startupInputRef, setStartupWaiting, session } = app
 	const { currentProvider, setKeyEntryFor, setPickerInitialView, setPickerDetected } = app
@@ -3084,15 +3089,19 @@ export function handleSubmitIn(
 				const { source } = slash
 				/** The session's repositories, when `/diff` has more to name than the working folder. */
 				let repositories: readonly { readonly root: string; readonly name: string }[] = []
+				const mayRead = (path: string) => readRefusal(path, ctxRef.current.rules)
 				const load = async (from: DiffSource, signal?: AbortSignal) => {
 					if (from !== 'turn') {
 						const { workspaceDiff } = await import('./workspace-diff.js')
 						const at = from === 'tree' ? -1 : Number(from.slice('repo:'.length))
-						return workspaceDiff(repositories[at]?.root ?? ctxRef.current.cwd)
+						return workspaceDiff(repositories[at]?.root ?? ctxRef.current.cwd, {
+							mayRead,
+							...(signal ? { signal } : {}),
+						})
 					}
 					const { readLatestTurnId, turnChanges } = await import('./turn-changes.js')
 					return turnChanges(
-						session?.checkpoints,
+						(previousSessionRef.current ?? session)?.checkpoints,
 						async () => {
 							const sessions = sessionsRef.current
 							const id = scopeRef.current?.sessionId
@@ -3100,13 +3109,13 @@ export function handleSubmitIn(
 							return readLatestTurnId(conversationLogPath(sessions, id), id)
 						},
 						signal,
+						(path) => mayRead(resolve(ctxRef.current.cwd, path)),
 					)
 				}
-				// A command the model ran prints; the person's opens the screen.
+				// A command the model ran prints; the person's opens the pane or the screen.
 				const printed = commandCaptureRef.current !== null
-				const generation = conversationGenRef.current
-				// Not awaited by the key press: a git invocation is not something to block it on.
-				const shown = (async () => {
+				/** Finds what there is to show, and reads the first of it. */
+				const open = async (signal?: AbortSignal) => {
 					let initial: DiffSource = source
 					let set: ChangeSet | undefined
 					/** All repositories as one list, for the answer that is printed. */
@@ -3127,7 +3136,10 @@ export function handleSubmitIn(
 						// The files alone say which have changes; their lines are read for the one shown.
 						const listed: { name: string; set: ChangeSet }[] = []
 						for (const { root, name } of found) {
-							listed.push({ name, set: await workspaceDiff(root, { bodies: printed }) })
+							listed.push({
+								name,
+								set: await workspaceDiff(root, { bodies: false, ...(signal ? { signal } : {}) }),
+							})
 						}
 						const readable = listed.findIndex(
 							({ set }) => set.kind !== 'unavailable' && set.files.length > 0,
@@ -3143,7 +3155,21 @@ export function handleSubmitIn(
 						initial = `repo:${Math.max(0, changed)}`
 						if (changed < 0) set = whole
 					}
-					set ??= await load(initial)
+					set ??= await load(initial, signal)
+					return {
+						source: initial,
+						set,
+						...(whole ? { whole } : {}),
+						...(repositories.length > 0 ? { repositories } : {}),
+					}
+				}
+				// Beside the full-screen conversation where the terminal is wide enough; asked for again,
+				// it goes.
+				if (!printed && sidePane.showChanges({ open, load }, source === 'tree')) return
+				const generation = conversationGenRef.current
+				// Not awaited by the key press: a git invocation is not something to block it on.
+				const shown = (async () => {
+					const { source: initial, set, whole, repositories: named } = await open()
 					if (generation !== conversationGenRef.current) return
 					const { hasSomethingToRead, renderChanges } = await import('./workspace-diff.js')
 					// Nothing to scroll, so one line says it; a pending question keeps the screen.
@@ -3155,15 +3181,18 @@ export function handleSubmitIn(
 							set,
 							load,
 							Screen,
-							...(repositories.length > 0 ? { repositories } : {}),
+							...(named ? { repositories: named } : {}),
 						})
 						return
 					}
 					const { summary, detail, diff } = renderChanges(whole ?? set)
+					// Said here alone: the screen and the pane have a tab for it.
+					const other =
+						initial === 'turn' && !hasSomethingToRead(set) ? ' /diff shows the working tree.' : ''
 					// Through the one row writer, so a long diff is numbered and Ctrl+O opens it.
 					pushMessage(
 						'system',
-						summary,
+						summary + other,
 						false,
 						undefined,
 						detail.length > 0 ? detail : undefined,

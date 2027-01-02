@@ -399,7 +399,12 @@ import {
 	DESKTOP_WORKTREE_MOVE_CAPABILITY,
 } from './required-extensions.js'
 import { restartHolds } from './restart-holds.js'
-import { RESTORE_ANSWER_MS, onScreenFirst, restoreProjects } from './restore-projects.js'
+import {
+	RESTORE_ANSWER_MS,
+	lookForGone,
+	onScreenFirst,
+	restoreProjects,
+} from './restore-projects.js'
 import type { RuntimeCommand } from './rpc-client.js'
 import { RunningReplyGuard, type ShutdownWork, closeQuestion } from './running-reply-guard.js'
 import {
@@ -441,6 +446,7 @@ import {
 	killProcess,
 	noteClosing,
 	noteSecondLaunchAnswered,
+	startAgainAfterExit,
 	waitForClosing,
 } from './single-instance.js'
 import { createSkillPathRegistry } from './skill-paths.js'
@@ -545,6 +551,7 @@ import { createWakeRecheck } from './wake.js'
 import {
 	WINDOW_CAPTION_FILL,
 	resolveWindowAppearance,
+	savedAppearanceSetting,
 	scrimStrength,
 	windowAppearanceSetting,
 	windowCaptionColors,
@@ -599,11 +606,23 @@ if (isSelfCheck(process.argv)) {
 
 // One operator owns this profile's sessions and persistent view metadata.
 // Additional native views are created only through the authenticated workspace API.
-/** Starts this app again once this process has ended, with the arguments it was given. */
-const startAgain = (...extra: string[]): void =>
-	app.relaunch({
-		args: [...process.argv.slice(1).filter((arg) => arg !== ASK_END_OLD_FLAG), ...extra],
+/**
+ * Starts this app once this process has ended. It cannot be taken back, so it is called only where this
+ * process surely ends.
+ */
+const startAfterExit = (args: string[]): void =>
+	startAgainAfterExit(args, {
+		platform: process.platform,
+		userData: app.getPath('userData'),
+		relaunch: (given) => app.relaunch({ args: given }),
+		start: (given) =>
+			spawn(process.execPath, given, { detached: true, stdio: 'ignore' })
+				.on('error', () => undefined)
+				.unref(),
 	})
+/** The same with the arguments this one was given. */
+const startAgain = (...extra: string[]): void =>
+	startAfterExit([...process.argv.slice(1).filter((arg) => arg !== ASK_END_OLD_FLAG), ...extra])
 const sleepFor = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms))
 // The launch a refused one hands its question to. It shows that question and nothing else, and does
 // not take the lock unless the old instance is gone. The module stops here.
@@ -937,7 +956,14 @@ const workspace = new WorkspaceWindows(
 let heardAppearance: WindowAppearance = 'dark'
 let heardAppearanceSetting: WindowAppearanceSetting = 'dark'
 function applyHeardAppearance(): void {
-	heardAppearance = resolveWindowAppearance(heardAppearanceSetting, nativeTheme.shouldUseDarkColors)
+	const appearance = resolveWindowAppearance(
+		heardAppearanceSetting,
+		nativeTheme.shouldUseDarkColors,
+	)
+	if (appearance !== heardAppearance)
+		for (const [, window] of windows.entries())
+			if (!window.isDestroyed()) window.setBackgroundColor(WINDOW_CAPTION_FILL[appearance])
+	heardAppearance = appearance
 	if (process.platform !== 'win32' && process.platform !== 'linux') return
 	for (const window of BrowserWindow.getAllWindows()) {
 		if (window.isDestroyed()) continue
@@ -2579,6 +2605,8 @@ const viewState = new StateStore({
 	},
 	onError: (error) => diagnostics.record('ipc_failed', { operation: 'viewState', error }),
 })
+// Known before a page reports it: a window is on the screen in its own fill before its page is drawn.
+heardAppearanceSetting = savedAppearanceSetting(viewState.get('namzu.appearance'))
 /** The pages visited in the built-in browser, in a file of their own. */
 const browsingHistory = new BrowsingHistory({
 	file: join(app.getPath('userData'), 'browser-history.json'),
@@ -4042,6 +4070,17 @@ function register(): void {
 		// Read from the app's own records; the Scheduled page asks it of every project at once.
 		'projectAccess',
 		'firstRead',
+		'readAhead',
+	])
+	/**
+	 * What the app knows itself of a chat listed without an engine, and the chat's own words, which
+	 * another engine may read: its engine is started, and these do not wait for it.
+	 */
+	const engineFollows: ReadonlySet<string> = new Set([
+		'draft',
+		'attachments',
+		'unsentOfTab',
+		'openConversation',
 	])
 	/**
 	 * What a project's row does to the project as a whole, and the one setting of Project settings
@@ -4118,7 +4157,10 @@ function register(): void {
 						const run = () => {
 							// A chat listed without an engine gets one before anything is asked of it.
 							const asleep = listingActions.has(name) ? [] : operator.dormantAmong(args.flat())
-							if (asleep.length) return operator.awaken(asleep).then(() => action(context, args))
+							if (asleep.length) {
+								const up = operator.awaken(asleep)
+								if (!engineFollows.has(name)) return up.then(() => action(context, args))
+							}
 							return action(context, args)
 						}
 						if (wholeProjectActions.has(name) && operator.expectedAmong(args).length)
@@ -4269,6 +4311,10 @@ function register(): void {
 				sidebarFilter: operator.sidebarFilter(),
 				sidebarView: operator.sidebarView(),
 				sidebarArrangement: sidebarArrangement.get(),
+				projectPins: projectPins.list(),
+				archivedProjects: projectSettingsStore.idsWith('archived'),
+				projectIcons: projectSettingsStore.icons(),
+				unread: operator.conversationUnread(),
 				notice,
 				...(crashNotices.current() ? { crashNotice: crashNotices.current() } : {}),
 			} satisfies DesktopBoot
@@ -5841,11 +5887,11 @@ function register(): void {
 	})
 	handle('extensionsHasOpenedFile', () => openedExtensionFile.has())
 	handle('restartApp', () => {
-		// Asked first: a relaunch registered before the answer would start the app after a later quit.
 		void mayQuit().then((go) => {
-			if (!go) return
+			// An app that is ending already ends in its own way.
+			if (!go || quitting || stopped) return
 			quitCleared = true
-			app.relaunch(safeStart ? { args: normalLaunchArgs } : undefined)
+			startNext = normalLaunchArgs
 			app.quit()
 		})
 	})
@@ -6492,6 +6538,7 @@ function register(): void {
 			return result
 		},
 	)
+	handle('readAhead', (project: string, id?: string) => operator.readAhead(project, id))
 	handleWindow('firstRead', async ({ id: windowId }, project: string, id: string) => {
 		const told = await operator.firstTold(project, id)
 		// Its tab may have been closed or moved meanwhile, and stays so.
@@ -6823,16 +6870,19 @@ async function createWindow(
 		screen.getAllDisplays().map((display) => display.workArea),
 	)
 	workspace.addWindow(windowId, bounds)
+	heardAppearance = resolveWindowAppearance(heardAppearanceSetting, nativeTheme.shouldUseDarkColors)
 	const window = new BrowserWindow({
 		title: appTitle,
 		...(windowIcon ? { icon: windowIcon } : {}),
 		...bounds,
 		minWidth: 560,
 		minHeight: 460,
-		backgroundColor: WINDOW_CAPTION_FILL.dark,
+		backgroundColor: WINDOW_CAPTION_FILL[heardAppearance],
 		show: false,
-		...windowChromeOptions(process.platform),
+		...windowChromeOptions(process.platform, heardAppearance),
 		webPreferences: {
+			// The saved zoom from the first frame; put on only after the load, the page would grow on screen.
+			zoomFactor: settingsStore.get().appZoom / 100,
 			preload: join(here, '../preload.cjs'),
 			contextIsolation: true,
 			nodeIntegration: false,
@@ -6850,7 +6900,9 @@ async function createWindow(
 			window.setTitle(appTitle)
 		})
 	applyWindowMode(window, readWindowMode(viewState, windowId))
-	// A load brings its own zoom with it; the saved one is put on the page each time.
+	// A load brings the zoom the window was made with; the saved one is put on the page each time,
+	// before the page is drawn.
+	window.webContents.on('did-navigate', () => applyAppZoom(window))
 	window.webContents.on('did-finish-load', () => applyAppZoom(window))
 	const paneHost = new BrowserPaneHost({
 		window,
@@ -7689,10 +7741,7 @@ const updates: UpdateController = new UpdateController({
 			elapsedMs: Date.now() - sweepBegan,
 		})
 	},
-	relaunch: () => {
-		app.relaunch(safeStart ? { args: normalLaunchArgs } : undefined)
-		app.exit(0)
-	},
+	relaunch: () => exitAndStartAgain(normalLaunchArgs),
 	broadcast: (state) => {
 		for (const [, window] of windows.entries())
 			if (!window.isDestroyed()) window.webContents.send('namzu:update-state', state)
@@ -8269,17 +8318,27 @@ function restartWithoutExtensions(): void {
 function restartSafely(): void {
 	void shutdown()
 		.then(() => {
-			app.relaunch({ args: [...normalLaunchArgs, SAFE_START_FLAG] })
 			recording.dispose()
-			app.exit(0)
+			exitAndStartAgain([...normalLaunchArgs, SAFE_START_FLAG])
 		})
 		.catch((error: unknown) => {
 			diagnostics.record('shutdown_failed', { error })
 			dialog.showErrorBox(brandWords('Namzu couldn’t restart'), nativeFailureBody(error, 'stop'))
 		})
 }
-// The very last thing the app does itself; its process ends a moment later.
-app.on('quit', () => noteClosing(app.getPath('userData'), closingLastMs))
+/** What the app is started with again once it has ended; nothing when it only ends. */
+let startNext: string[] | undefined
+/** For an app whose work is done. */
+function exitAndStartAgain(args: string[]): void {
+	startNext = args
+	app.exit(0)
+}
+// The very last thing the app does itself; its process ends a moment later. A restart is made only
+// here, for every way to ask for one: until now the quit could fail, and the person would go on.
+app.on('quit', () => {
+	noteClosing(app.getPath('userData'), closingLastMs)
+	if (startNext) startAfterExit(startNext)
+})
 app.on('before-quit', (event) => {
 	if (stopped) return
 	event.preventDefault()
@@ -8299,6 +8358,7 @@ app.on('before-quit', (event) => {
 			app.quit()
 		})
 		.catch((error: unknown) => {
+			startNext = undefined
 			diagnostics.record('shutdown_failed', { error })
 			dialog.showErrorBox(
 				brandWords('Namzu couldn’t close cleanly'),
@@ -8947,6 +9007,11 @@ void app
 		operator.expectProjects([...restorePaths, ...dormant])
 		// The list keeps projects.json's order; the restore below may take them in another.
 		operator.setProjectOrder([...priorPaths, ...restorePaths])
+		void lookForGone(
+			restorePaths,
+			(path) => operator.settleExpectedProject(path),
+			() => quitting,
+		).catch((error) => diagnostics.record('project_restore_failed', { error }))
 		const listed = (async () => {
 			for (const path of dormant) {
 				if (quitting) return

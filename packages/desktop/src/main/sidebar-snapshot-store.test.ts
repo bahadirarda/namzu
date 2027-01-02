@@ -94,3 +94,9 @@ it('keeps only well-formed rows and bounded lists', () => {
 		expandedProjects: ['p'],
 	})
 })
+
+it('reads back which projects have older conversations, and no word of a folder that was gone', () => {
+	const older = { ...picture, olderProjects: ['p1'] }
+	expect(readSidebarSnapshot({ ...older, missingProjects: ['p2'] })).toEqual(older)
+	expect(readSidebarSnapshot({ ...picture, olderProjects: 'p1' })).toEqual(picture)
+})

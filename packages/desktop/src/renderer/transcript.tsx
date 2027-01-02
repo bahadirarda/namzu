@@ -2171,6 +2171,7 @@ function useTurnsHeldBack(
 		let frame = 0
 		let timer: number | undefined
 		let count = firstPiece
+		let pauses = 0
 		const join = (more: number) => flushSync(() => setJoined((before) => before + more))
 		const drawAll = () => join(Number.POSITIVE_INFINITY)
 		const next = () => {
@@ -2180,12 +2181,22 @@ function useTurnsHeldBack(
 					const began = performance.now()
 					join(count)
 					count = nextPiece(count, performance.now() - began)
-					if (!over) next()
+					if (!over && pauses === 0) next()
 				})
 			})
 		}
+		const stop = () => {
+			cancelAnimationFrame(frame)
+			window.clearTimeout(timer)
+		}
 		next()
-		const release = holdsTurnsBack(node, drawAll)
+		const release = holdsTurnsBack(node, drawAll, () => {
+			pauses++
+			stop()
+			return () => {
+				if (--pauses === 0 && !over) next()
+			}
+		})
 		const onKey = (event: KeyboardEvent) => {
 			const { target } = event
 			const here = target === document.body || scrollerOf(node)?.contains(target as Node)
@@ -2195,8 +2206,7 @@ function useTurnsHeldBack(
 		return () => {
 			over = true
 			release()
-			cancelAnimationFrame(frame)
-			window.clearTimeout(timer)
+			stop()
 			window.removeEventListener('keydown', onKey, true)
 		}
 	}, [holding, ref])

@@ -396,6 +396,11 @@ function wordRuns(entry: Entry, dim: boolean): Run[] | undefined {
 	return runs
 }
 
+/** Whether a line of the hunk begins on this row: it has its number, the rows it wraps to have none. */
+export function beginsLine(row: DiffViewRow): boolean {
+	return /\d/.test(row[0]?.text ?? '')
+}
+
 /** The text of a row, as it reads. */
 export function viewRowText(row: DiffViewRow): string {
 	return row.map((segment) => segment.text).join('')

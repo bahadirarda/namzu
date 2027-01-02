@@ -55,7 +55,7 @@ import {
 	peerMailMessage,
 } from '../integrations/peers/runtime.js'
 import { accountOnlyProviders } from '../integrations/providers/account-detected.js'
-import type { DiffScreen, DiffSource } from './DiffScreen.js'
+import type { DiffScreen } from './DiffScreen.js'
 import {
 	listedBackgroundRows,
 	listedJobs,
@@ -64,6 +64,7 @@ import {
 	totalRunning,
 } from './background-eviction.js'
 import { isRowRunning } from './background-view.js'
+import type { DiffSource } from './diff-body.js'
 import { CLEAR_SCREEN, createResizeSettler } from './resize-settle.js'
 
 import {
@@ -385,6 +386,7 @@ import { type AgentsFocus, hostSlot } from '../workspaces/signal.js'
 import type { ShellRunningView } from './ShellRunning.js'
 import { useAccounts } from './app-accounts.js'
 import {
+	finishedSteps,
 	openCockpitFromCurrentRowsIn,
 	replaceSubagentsIn,
 	submitChildMessageIn,
@@ -3774,8 +3776,11 @@ function AppBody({
 		messages,
 		say: showPointerNote,
 		onFocus: () => setRailFocus(null),
+		working: state !== 'idle' || shellRunning,
+		agentSteps: useMemo(() => finishedSteps(subagents), [subagents]),
 	})
 	const closeSidePane = sidePane.close
+	const { folderChanged } = sidePane
 	const removeNotice = notices.remove
 	useEffect(() => {
 		const meter =
@@ -7790,11 +7795,12 @@ function AppBody({
 				// The model's picture of those files is now wrong; it reads
 				// this before its next turn.
 				operatorShellRef.current.push(renderRestoreNote(report, ctxRef.current.cwd))
+				folderChanged()
 			} catch (err) {
 				pushSystem('error', explainFailure(err, 'Could not restore the files.'))
 			}
 		},
-		[hasUnsettledTurn, pushMessage, session, state, pushSystem],
+		[hasUnsettledTurn, pushMessage, session, state, pushSystem, folderChanged],
 	)
 
 	const forkBeforePrompt = useCallback(
@@ -8302,6 +8308,7 @@ function AppBody({
 					accountActionsRef,
 					messagesLiveRef,
 					idleCompaction,
+					sidePane,
 				},
 				event,
 				st,
@@ -8988,6 +8995,7 @@ function AppBody({
 					rawOutput,
 					setRawOutput,
 					setDiffScreen,
+					sidePane,
 					modelHistoryRef,
 					palDefinitionRef,
 					setHistory,

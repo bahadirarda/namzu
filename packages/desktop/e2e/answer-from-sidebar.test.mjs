@@ -101,7 +101,10 @@ test("a waiting conversation is answered from its row's card", { timeout: 300000
 		await asks("second");
 		await newTab();
 		const button = row("second").locator(".sidebar-conversation-button");
-		await page.keyboard.press("Shift");
+		// The new conversation puts the keyboard in its box when it opens, and would take it from a row
+		// that a script focused. From there a key moves it on, as for a person: it stays where it went.
+		await expect(box).toBeFocused({ timeout: T });
+		await page.keyboard.press("Tab");
 		await button.focus();
 		await expect(peek).toBeVisible({ timeout: T });
 		const secondYes = peek.getByRole("button", { name: "Allow once", exact: true });

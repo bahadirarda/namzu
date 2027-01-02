@@ -16,20 +16,28 @@ export function replaceProject(items: readonly ProjectView[], item: ProjectView)
 /** How a project's conversation list went this session. A project that is absent has not answered. */
 export type ListOutcome = 'listed' | 'failed'
 
-/** The rows worth drawing again on the next start: each project's newest, newest first. */
+/**
+ * The rows worth drawing again on the next start: every one that has a place of its own whatever its
+ * age (pinned, a project's own chat, or one of `placed`), then each project's newest.
+ */
 export function snapshotConversations(
 	rows: readonly ConversationView[],
 	projects: readonly ProjectView[],
+	placed: ReadonlySet<string> = new Set(),
 ): SidebarConversationRow[] {
 	const usable = new Set(projects.filter((item) => !item.missing).map((item) => item.id))
+	const hasPlace = (row: ConversationView) => row.pinned || row.overview || placed.has(row.id)
+	const ordered = [...rows].sort(compareConversationOrder)
 	const taken = new Map<string, number>()
 	const kept: SidebarConversationRow[] = []
-	for (const row of [...rows].sort(compareConversationOrder)) {
+	for (const row of [...ordered.filter(hasPlace), ...ordered.filter((row) => !hasPlace(row))]) {
 		if (kept.length >= SIDEBAR_SNAPSHOT_CONVERSATIONS) break
 		if (!usable.has(row.projectId)) continue
-		const count = taken.get(row.projectId) ?? 0
-		if (count >= SIDEBAR_SNAPSHOT_PER_PROJECT) continue
-		taken.set(row.projectId, count + 1)
+		if (!hasPlace(row)) {
+			const count = taken.get(row.projectId) ?? 0
+			if (count >= SIDEBAR_SNAPSHOT_PER_PROJECT) continue
+			taken.set(row.projectId, count + 1)
+		}
 		const { id, projectId, title, updatedAt, palId, harness, pinned, scheduled, overview, unsent } =
 			row
 		kept.push({
@@ -46,6 +54,24 @@ export function snapshotConversations(
 		})
 	}
 	return kept
+}
+
+/**
+ * The remembered rows with the conversation in front among them: it has a row whatever its age, so
+ * its saved view stands in for a picture that does not have it. With nothing remembered it stays
+ * out: as the only row shown it would hold back every newer one until the last folder has answered.
+ */
+export function withFrontRow(
+	rows: readonly SidebarConversationRow[] | undefined,
+	front: ConversationView | undefined,
+): readonly ConversationView[] | undefined {
+	return !rows?.length ||
+		!front ||
+		front.palId ||
+		front.title === 'New conversation' ||
+		rows.some((row) => row.id === front.id)
+		? rows
+		: [...rows, front]
 }
 
 /**

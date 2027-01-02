@@ -28,14 +28,27 @@ describe('what takes the place of the messages drawn early', () => {
 		const drawn = threadOf(answer('a', 'b', 'c', 'd'))
 		const longer = threadOf(answer('a', 'b', 'c', 'd', 'e'))
 		const shorter = threadOf(answer('a', 'b'))
-		expect(inPlaceOf(drawn, longer)).toBe(longer)
-		expect(inPlaceOf(drawn, shorter)).toBe(shorter)
+		expect(inPlaceOf(drawn, longer)).toEqual(longer)
+		expect(inPlaceOf(drawn, shorter)).toEqual(shorter)
 		expect(inPlaceOf(undefined, shorter)).toBe(shorter)
 	})
 
 	it('is what is on screen where the two say the same, so that nothing is drawn again', () => {
 		const drawn = threadOf(answer('a', 'b'))
 		expect(inPlaceOf(drawn, threadOf(answer('a', 'b')))).toBe(drawn)
+	})
+
+	it('keeps each message on screen that the answer says too, beside those it adds or changes', () => {
+		const drawn = threadOf(answer('a', 'b'))
+		const whole = { ...answer('a', 'changed', 'c'), partial: true }
+		const shown = inPlaceOf(drawn, threadOf(whole))
+		expect(shown).toEqual(threadOf(whole))
+		expect(shown.messages[0]).toBe(drawn.messages[0])
+		expect(shown.messages[1]?.text).toBe('changed')
+		expect(shown.tools).toBe(drawn.tools)
+		expect(inPlaceOf(drawn, threadOf({ ...answer('a', 'b'), partial: true })).messages).toBe(
+			drawn.messages,
+		)
 	})
 
 	it('has what was told of the conversation in between', () => {
@@ -50,7 +63,7 @@ describe('what takes the place of the messages drawn early', () => {
 		const after = threadOf(answer('a', 'b'), [queued])
 		expect(after.running).toBe(true)
 		expect(after.messages.map((message) => message.text)).toEqual(['a', 'b'])
-		expect(inPlaceOf(drawn, after)).toBe(after)
+		expect(inPlaceOf(drawn, after)).toEqual(after)
 		// Told before the answer was read: it is in it already.
 		expect(threadOf(answer('a', 'b'), [{ ...queued, revision: 3 }]).running).toBe(false)
 	})

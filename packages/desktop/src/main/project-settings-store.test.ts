@@ -94,3 +94,13 @@ it('reads a permission mode left in the first file and moves it at the next save
 	saveAsOlderApp()
 	expect(new ProjectSettingsStore({ file }).get('p1').permissionMode).toBe('plan')
 })
+
+it('hands out the icon of each project that chose one, as copies', () => {
+	const store = new ProjectSettingsStore({ file })
+	store.patch('p1', { icon: { name: 'book', color: 'blue' } })
+	store.patch('p2', { archived: true })
+	const icons = store.icons()
+	expect(icons).toEqual({ p1: { name: 'book', color: 'blue' } })
+	if (icons.p1) icons.p1.name = 'star'
+	expect(store.icons()).toEqual({ p1: { name: 'book', color: 'blue' } })
+})

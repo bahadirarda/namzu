@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { renameResilientSync } from '@namzu/sdk'
 import {
+	type ProjectIcon,
 	type ProjectSettings,
 	projectSettingsPatch,
 	storedProjectSettings,
@@ -50,6 +51,13 @@ export class ProjectSettingsStore {
 		return Object.entries(this.current)
 			.filter(([, settings]) => settings[key] === true)
 			.map(([id]) => id)
+	}
+
+	/** The icon of every project that chose one. */
+	icons(): Record<string, ProjectIcon> {
+		return Object.fromEntries(
+			Object.entries(this.current).flatMap(([id, { icon }]) => (icon ? [[id, { ...icon }]] : [])),
+		)
 	}
 
 	patch(projectId: string, change: unknown): ProjectSettings {
