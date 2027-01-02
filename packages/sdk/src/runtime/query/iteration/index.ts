@@ -45,6 +45,7 @@ import type { MessageId, SessionId, TurnId } from '../../../types/ids/index.js'
 import {
 	type AssistantMessage,
 	type Message,
+	type ProviderRoute,
 	type ToolCall,
 	type UserMessage,
 	createAssistantMessage,
@@ -291,6 +292,10 @@ export class IterationOrchestrator {
 		onMediaRemoved: (removal) => this.noteMediaRemoved(removal),
 		servedBy: () => this.ctx.servingMember?.(),
 	})
+	/** What a reply records when thinking was refused on the way to it: no later run sends that again. */
+	private droppedThinkingRecord(servedBy: ProviderRoute): { droppedEarlierThinking?: true } {
+		return this.requestRepair.takeDroppedThinking(servedBy) ? { droppedEarlierThinking: true } : {}
+	}
 	/**
 	 * Provider and model pairs that refused a request for holding an image; they
 	 * get none for the rest of the run. Keyed by both: one model id can be served
@@ -383,7 +388,11 @@ export class IterationOrchestrator {
 		model: string,
 	): Promise<KeptStarts | undefined> {
 		try {
-			const kept = await keepStartedCalls(this.ctx, { messageId, model })
+			const kept = await keepStartedCalls(this.ctx, {
+				messageId,
+				model,
+				record: (route) => this.droppedThinkingRecord(route),
+			})
 			if (!kept) return undefined
 			await this.outcomeObserve(iteration, kept.response, kept.results)
 			this.observeAudit(kept.response, kept.results)
@@ -1839,6 +1848,7 @@ export class IterationOrchestrator {
 							{
 								type: 'model',
 								...servedBy,
+								...this.droppedThinkingRecord(servedBy),
 								...(response.message.replayState !== undefined
 									? { replayState: response.message.replayState }
 									: {}),
@@ -4132,6 +4142,7 @@ export class IterationOrchestrator {
 							{
 								type: 'model',
 								...servedBy,
+								...this.droppedThinkingRecord(servedBy),
 								...(response.message.replayState !== undefined
 									? { replayState: response.message.replayState }
 									: {}),
@@ -4633,6 +4644,7 @@ export class IterationOrchestrator {
 					{
 						type: 'model',
 						...servedBy,
+						...this.droppedThinkingRecord(servedBy),
 						...(response.message.replayState !== undefined
 							? { replayState: response.message.replayState }
 							: {}),

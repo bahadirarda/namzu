@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { ArrowLeftIcon, Maximize2Icon, Minimize2Icon, MoreHorizontalIcon, XIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
+import { personActed } from './motion-setting.js'
 import {
 	CARD_GAP,
 	CARD_TOP,
@@ -396,6 +397,8 @@ export function PaneGrid({
 		if (!node) return
 		node.style.setProperty('--pane-reserved', `${reserved}px`)
 		node.dataset.paneMode = mode
+		// The panes an app start brings back are there at once; they slide in when a person opens them.
+		node.toggleAttribute('data-panes-still', !personActed())
 		// A pane is drawn (a column, the overlay, the maximised pane or the docked Session): the header
 		// line then runs across the whole band, whatever the screen below it.
 		if (reserved > 0 || mode === 'overlay' || mode === 'maximised') node.dataset.panesDrawn = ''
@@ -406,6 +409,7 @@ export function PaneGrid({
 		return () => {
 			node.style.removeProperty('--pane-reserved')
 			delete node.dataset.paneMode
+			delete node.dataset.panesStill
 			delete node.dataset.panesDrawn
 			delete node.dataset.paneFront
 			delete node.dataset.sessionFill

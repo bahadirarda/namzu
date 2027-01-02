@@ -478,9 +478,11 @@
 .sidebar-pals .sidebar-pal-create {
 	color: var(--sidebar-muted-foreground);
 }
+/* As tall as the row that takes its place. */
 .sidebar-pals-loading {
-	display: block;
-	margin: 6px 8px;
+	display: flex;
+	align-items: center;
+	height: var(--frame-row-height);
 }
 /* A quiet placeholder bar while a list loads; it never sits beside an empty-state sentence. */
 .sidebar-skeleton {

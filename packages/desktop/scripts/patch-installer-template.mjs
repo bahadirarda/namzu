@@ -1,7 +1,7 @@
-// Gives electron-builder's NSIS template the two hooks the staged update needs (see
-// build/installer.nsh): a place to put an already unpacked copy in instead of unpacking, and
-// unpacking straight into the empty install folder instead of into a temp folder that is then
-// copied. The installer is built from an npm install of electron-builder (not from the pnpm
+// Gives electron-builder's NSIS template the hooks build/installer.nsh needs: a place to put an
+// already unpacked copy in instead of unpacking, unpacking straight into the empty install folder
+// instead of into a temp folder that is then copied, and a say over whether the old copy's
+// uninstaller (which deletes the whole install folder) is run. The installer is built from an npm install of electron-builder (not from the pnpm
 // tree), so this runs on that install:
 //
 //   node patch-installer-template.mjs <folder holding node_modules>
@@ -15,6 +15,23 @@ import { fileURLToPath } from 'node:url'
 
 export const PINNED_APP_BUILDER_LIB = '26.17.0'
 export const patchedMarker = 'namzuStagedDone'
+
+/** The edit to templates/nsis/installSection.nsh: [anchor, replacement]. */
+export const sectionEdits = [
+	[
+		`!insertmacro uninstallOldVersion SHELL_CONTEXT
+!insertmacro handleUninstallResult SHELL_CONTEXT
+`,
+		`!ifmacrodef customRemoveOldCopy
+  !insertmacro customRemoveOldCopy
+!else
+  !insertmacro uninstallOldVersion SHELL_CONTEXT
+  !insertmacro handleUninstallResult SHELL_CONTEXT
+!endif
+`,
+	],
+]
+export const sectionMarker = 'customRemoveOldCopy'
 
 /** The edits to templates/nsis/include/extractAppPackage.nsh: [anchor, replacement]. */
 export const edits = [
@@ -66,15 +83,23 @@ export const edits = [
 	],
 ]
 
-export function patchTemplate(text) {
-	if (text.includes(patchedMarker)) return { text, changed: false }
+function applyEdits(text, list, marker) {
+	if (text.includes(marker)) return { text, changed: false }
 	let next = text
-	for (const [anchor] of edits) {
+	for (const [anchor] of list) {
 		const count = next.split(anchor).length - 1
 		if (count !== 1) throw new Error(`the template has ${count} copies of an anchor, expected 1:\n${anchor}`)
 	}
-	for (const [anchor, replacement] of edits) next = next.replace(anchor, () => replacement)
+	for (const [anchor, replacement] of list) next = next.replace(anchor, () => replacement)
 	return { text: next, changed: true }
+}
+
+export function patchTemplate(text) {
+	return applyEdits(text, edits, patchedMarker)
+}
+
+export function patchSection(text) {
+	return applyEdits(text, sectionEdits, sectionMarker)
 }
 
 export function patchInstalled(root) {
@@ -82,10 +107,14 @@ export function patchInstalled(root) {
 	const version = JSON.parse(readFileSync(join(lib, 'package.json'), 'utf8')).version
 	if (version !== PINNED_APP_BUILDER_LIB)
 		throw new Error(`app-builder-lib is ${version}, this patch is written for ${PINNED_APP_BUILDER_LIB}`)
-	const file = join(lib, 'templates', 'nsis', 'include', 'extractAppPackage.nsh')
-	const result = patchTemplate(readFileSync(file, 'utf8'))
-	if (result.changed) writeFileSync(file, result.text)
-	return result.changed
+	const nsis = join(lib, 'templates', 'nsis')
+	// Both are patched in memory first, so a template that moved leaves the install as it was.
+	const patched = [
+		[join(nsis, 'include', 'extractAppPackage.nsh'), patchTemplate],
+		[join(nsis, 'installSection.nsh'), patchSection],
+	].map(([file, patch]) => ({ file, ...patch(readFileSync(file, 'utf8')) }))
+	for (const { file, text, changed } of patched) if (changed) writeFileSync(file, text)
+	return patched.some(({ changed }) => changed)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

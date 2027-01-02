@@ -13,6 +13,7 @@ import { constants, existsSync } from 'node:fs'
 import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { setImmediate } from 'node:timers/promises'
 import { hostGitEnv } from '@namzu/sdk'
 
 import type { ToolDiffHunk } from '@namzu/sdk'
@@ -63,6 +64,8 @@ export type ChangeSet =
 			readonly files: readonly ChangedFile[]
 			/** Reads that failed or were cut. While there is one, nothing is "clean". */
 			readonly problems: readonly string[]
+			/** A read failed, so files or lines may be missing that an earlier answer had. */
+			readonly partial?: true
 			/** What the set covers and what it cannot. */
 			readonly notes: readonly string[]
 			/** What to say when there is no file and no problem. */
@@ -123,17 +126,23 @@ function git(
 	cwd: string,
 	args: readonly string[],
 	onRecord: OnRecord,
-	delimiter = '\n',
+	{ delimiter = '\n', signal }: { readonly delimiter?: string; readonly signal?: AbortSignal } = {},
 ): Promise<GitRead> {
+	// Nobody waits for the answer any more: git is not started, and a running one is ended.
+	if (signal?.aborted) return Promise.resolve({ failure: 'git was stopped.' })
 	return new Promise((resolve) => {
 		const splitter = records(delimiter, onRecord)
 		let stderr = ''
 		let timedOut = false
-		const child = spawn('git', ['-c', 'core.quotepath=false', ...args], {
+		// The side pane reads by itself while a reply works. Left to itself `git diff` writes the index
+		// when a file was touched, and takes the lock the reply's own `git add` or commit needs.
+		const settings = ['-c', 'core.quotepath=false', '-c', 'diff.autoRefreshIndex=false']
+		const child = spawn('git', [...settings, ...args], {
 			cwd,
 			env: hostGitEnv(),
 			stdio: ['pipe', 'pipe', 'pipe'],
 			windowsHide: true,
+			...(signal ? { signal } : {}),
 		})
 		const timer = setTimeout(() => {
 			timedOut = true
@@ -168,9 +177,13 @@ function git(
 	})
 }
 
-async function gitText(cwd: string, args: readonly string[]): Promise<GitRead & { text: string }> {
+async function gitText(
+	cwd: string,
+	args: readonly string[],
+	signal?: AbortSignal,
+): Promise<GitRead & { text: string }> {
 	const lines: string[] = []
-	const read = await git(cwd, args, (line) => lines.push(line))
+	const read = await git(cwd, args, (line) => lines.push(line), signal ? { signal } : {})
 	return { ...read, text: lines.join('\n').trim() }
 }
 
@@ -402,6 +415,9 @@ export function renumbered(hunk: ToolDiffHunk): ToolDiffHunk {
 export function fileTooLargeNotice(leftOut: number, command: string): string {
 	return `${leftOut.toLocaleString('en-US')} more lines of this file are not shown here. ${command}`
 }
+
+/** Said in place of the lines of a file the person's rules keep from being read. */
+export const REFUSED_NOTICE = 'A permission rule keeps this session from reading it.'
 
 export const BUDGET_NOTICE = 'Not read: one /diff had already read as much as it can hold.'
 
@@ -665,13 +681,22 @@ export function mergeRepositoryChanges(
  * the saved file history instead.
  *
  * With `bodies: false` only the files are listed, for a caller that reads them
- * itself.
+ * itself. A file `mayRead` has a reason against is named, and none of its lines
+ * are kept. `signal` ends git when nobody waits for the answer any more.
  */
 export async function workspaceDiff(
 	cwd: string,
-	{ bodies = true }: { readonly bodies?: boolean } = {},
+	{
+		bodies = true,
+		mayRead,
+		signal,
+	}: {
+		readonly bodies?: boolean
+		readonly mayRead?: (path: string) => string | null
+		readonly signal?: AbortSignal
+	} = {},
 ): Promise<ChangeSet> {
-	const inside = await gitText(cwd, ['rev-parse', '--is-inside-work-tree'])
+	const inside = await gitText(cwd, ['rev-parse', '--is-inside-work-tree'], signal)
 	if (inside.failure !== undefined || inside.text !== 'true') {
 		return {
 			kind: 'unavailable',
@@ -681,11 +706,11 @@ export async function workspaceDiff(
 
 	// An unborn branch still has an index and working tree. Ask Git for the
 	// empty tree ID so the comparison works with either object format.
-	let base = await gitText(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+	let base = await gitText(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD'], signal)
 	if (base.failure !== undefined || base.text === '') {
-		base = await gitText(cwd, ['hash-object', '-t', 'tree', '--stdin'])
+		base = await gitText(cwd, ['hash-object', '-t', 'tree', '--stdin'], signal)
 	}
-	const top = await gitText(cwd, ['rev-parse', '--show-toplevel'])
+	const top = await gitText(cwd, ['rev-parse', '--show-toplevel'], signal)
 	const unread = base.failure ?? top.failure
 	if (unread !== undefined)
 		return { kind: 'unavailable', reason: `Cannot read a diff here. ${unread}` }
@@ -701,35 +726,51 @@ export async function workspaceDiff(
 	]
 	const problems: string[] = []
 	const budget: ByteBudget = { left: DIFF_TOTAL_BYTES }
+	const ending = signal ? { signal } : {}
+	const refused = (name: string) => bodies && !!mayRead?.(join(top.text, name))
 
 	const numstat = numstatReader()
-	const listed = await git(
-		cwd,
-		[...diffArgs, '--numstat', '-z', base.text, '--'],
-		numstat.record,
-		'\0',
-	)
+	const listed = await git(cwd, [...diffArgs, '--numstat', '-z', base.text, '--'], numstat.record, {
+		delimiter: '\0',
+		...ending,
+	})
 	if (listed.failure !== undefined) {
 		problems.push(`Changes to tracked files could not be listed. ${listed.failure}`)
 	}
 
-	const reader = patchReader(DIFF_FILE_BYTES, budget)
-	const patched: GitRead = bodies
-		? await git(cwd, [...diffArgs, '--patch', base.text, '--'], reader.line)
-		: {}
-	if (patched.failure !== undefined) {
+	// With the index left as it is, the list holds a binary file that was only touched: git says of it
+	// that it is binary, and not that it is the same. The patch has nothing of such a file.
+	const unsure = ({ added, from }: Counts) => added === undefined && from === undefined
+	const reader = bodies ? patchReader(DIFF_FILE_BYTES, budget) : patchReader(0, { left: 0 })
+	const patched: GitRead =
+		bodies || [...numstat.files.values()].some(unsure)
+			? await git(cwd, [...diffArgs, '--patch', base.text, '--'], reader.line, ending)
+			: {}
+	if (bodies && patched.failure !== undefined) {
 		problems.push(`The changed lines of tracked files were not all read. ${patched.failure}`)
 	}
 	const patches = new Map(reader.end().map((file) => [file.path, file]))
+	if (patched.failure === undefined) {
+		for (const [path, counts] of numstat.files) {
+			if (unsure(counts) && !patches.has(path)) numstat.files.delete(path)
+		}
+	}
 	// A list that failed still leaves the files whose patch did arrive.
 	for (const file of patches.values()) {
 		if (!numstat.files.has(file.path)) {
 			numstat.files.set(file.path, { added: file.added, removed: file.removed })
 		}
 	}
-	const files = [...numstat.files].map(([path, counts]) =>
-		trackedFile(path, counts, patches.get(path)),
-	)
+	const files: ChangedFile[] = []
+	for (const [path, counts] of numstat.files) {
+		if (signal?.aborted) break
+		const file = trackedFile(path, counts, bodies ? patches.get(path) : undefined)
+		// A file moved out of a refused place still holds what was refused there.
+		const kept = refused(path) || (counts.from !== undefined && refused(counts.from))
+		files.push(kept ? { ...file, hunks: [], notice: REFUSED_NOTICE } : file)
+		// Many rules take milliseconds for each file: a key pressed meanwhile is not held up.
+		if (bodies && mayRead) await setImmediate()
+	}
 
 	const names: string[] = []
 	let more = 0
@@ -741,7 +782,7 @@ export async function workspaceDiff(
 			if (names.length < UNTRACKED_MAX) names.push(name)
 			else more += 1
 		},
-		'\0',
+		{ delimiter: '\0', ...ending },
 	)
 	// A folder git cannot open is only a warning to it, and its new files are not in the list.
 	const unlisted = others.failure ?? others.warning
@@ -753,19 +794,26 @@ export async function workspaceDiff(
 	}
 	const deadline = Date.now() + DIFF_TIMEOUT_MS
 	for (const name of names) {
+		if (signal?.aborted) break
 		files.push(
 			!bodies
 				? newFile(name)
-				: Date.now() > deadline
-					? { ...newFile(name), notice: 'Not read: reading the new files took too long.' }
-					: await untrackedFile(top.text, name, budget),
+				: refused(name)
+					? { ...newFile(name), notice: REFUSED_NOTICE }
+					: Date.now() > deadline
+						? { ...newFile(name), notice: 'Not read: reading the new files took too long.' }
+						: await untrackedFile(top.text, name, budget),
 		)
+		if (bodies && mayRead) await setImmediate()
 	}
 
 	return {
 		kind: 'changes',
 		files,
 		problems,
+		...([listed, patched, others].some((read) => read.failure !== undefined)
+			? { partial: true as const }
+			: {}),
 		notes: ['This is the whole working tree, not only what the agent changed.'],
 		empty: 'Working tree clean — nothing uncommitted.',
 	}

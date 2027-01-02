@@ -17,6 +17,7 @@ import {
 	noteClosing,
 	noteSecondLaunchAnswered,
 	secondLaunchAnsweredFile,
+	startAgainAfterExit,
 	waitForClosing,
 } from './single-instance.js'
 
@@ -257,6 +258,42 @@ describe('a launch right after a quit', () => {
 		expect(existsSync(join(dir, closingInstanceFile))).toBe(false)
 		clearClosing(dir)
 		noteClosing(join(dir, 'not-there'), 5000)
+	})
+})
+
+describe('the start that goes on once this process has ended', () => {
+	const again = (platform: NodeJS.Platform, args: string[]) => {
+		const userData = mkdtempSync(join(tmpdir(), 'namzu-again-'))
+		const calls: string[] = []
+		startAgainAfterExit(args, {
+			platform,
+			userData,
+			relaunch: (given) => calls.push(`relaunch ${given.join(' ')}`),
+			start: (given) => calls.push(`start ${given.join(' ')}`),
+		})
+		return { calls, userData }
+	}
+
+	it('is made from here on Linux and waits for this process', () => {
+		const { calls, userData } = again('linux', ['app', 'given.nzx'])
+		expect(calls).toEqual(['start app given.nzx'])
+		const word = JSON.parse(readFileSync(join(userData, closingInstanceFile), 'utf8'))
+		expect(word.pid).toBe(process.pid)
+		// Seen from the new start, which has another number, this process is still there.
+		writeFileSync(join(userData, closingInstanceFile), JSON.stringify({ ...word, pid: 1 }))
+		expect(instanceClosing(userData, Date.now(), () => true)).toBe(true)
+	})
+
+	it('waits for nobody when it only asks about an old instance', () => {
+		const { calls, userData } = again('linux', ['app', ASK_END_OLD_FLAG])
+		expect(calls).toEqual([`start app ${ASK_END_OLD_FLAG}`])
+		expect(existsSync(join(userData, closingInstanceFile))).toBe(false)
+	})
+
+	it.each(['darwin', 'win32'] as const)('is left to the runtime on %s', (platform) => {
+		const { calls, userData } = again(platform, ['app'])
+		expect(calls).toEqual(['relaunch app'])
+		expect(existsSync(join(userData, closingInstanceFile))).toBe(false)
 	})
 })
 

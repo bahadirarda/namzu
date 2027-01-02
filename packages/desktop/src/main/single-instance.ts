@@ -117,6 +117,30 @@ export async function waitForClosing(deps: {
 	return deps.now() - began
 }
 
+/**
+ * Starts the app again, to go on once this process has ended.
+ * The runtime's helper for that is woken by a signal on Linux, and ends itself when the signal comes just
+ * as it goes to sleep: a process that ends at once then starts nothing. There the new start is made from
+ * here and waits for this process as it waits for a quit. The question about an old instance waits for
+ * nobody, so it leaves the word of that instance alone.
+ */
+export function startAgainAfterExit(
+	args: string[],
+	deps: {
+		platform: NodeJS.Platform
+		userData: string
+		relaunch: (args: string[]) => void
+		start: (args: string[]) => void
+	},
+): void {
+	if (deps.platform !== 'linux') {
+		deps.relaunch(args)
+		return
+	}
+	if (!args.includes(ASK_END_OLD_FLAG)) noteClosing(deps.userData, closingLastMs)
+	deps.start(args)
+}
+
 export interface RefusedLaunchDeps {
 	/** Written to desktop.ndjson. */
 	record: (event: 'second_launch_refused' | 'second_launch_unanswered') => void

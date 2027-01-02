@@ -29,9 +29,11 @@ param(
 	[int]$UninstallTimeoutSec = 300,
 	[switch]$RequireScreenshot,
 	[switch]$CheckPalImageOnFeed,
-	# An installer made before the app id changed. When given, it is installed first and the installer
-	# under test is then run over it: the upgrade must keep the one uninstall entry (same key) and the
-	# same install folder, and the app must then start as in a clean install.
+	# An earlier installer. When given, it is installed first and the installer under test is then run
+	# over it: the upgrade must keep the one uninstall entry (same key) and the same install folder, and
+	# the app must then start as in a clean install. When the earlier install is a versioned layout of
+	# an older version, that version must stay beside the new one as its previous version, and the
+	# launcher must go back to it.
 	[string]$PreviousInstaller = ''
 )
 
@@ -295,6 +297,9 @@ try {
 
 	# --- a0. an earlier install the new installer must upgrade in place -------------------------------
 	$previousEntryKey = ''
+	# The version the earlier install runs when it is a versioned layout, else empty.
+	$previousVersion = ''
+	$keptVersion = ''
 	$previousInstallDir = Join-Path $localAppData 'Programs\Namzu'
 	if ($PreviousInstaller) {
 		Log ('installing the earlier {0} silently first' -f (Split-Path -Leaf $PreviousInstaller))
@@ -312,6 +317,11 @@ try {
 		Log ('the earlier install is in {0}, uninstall entry {1}' -f $previousInstallDir, $previousEntryKey)
 		# A copy the earlier installer started must not keep files open under the upgrade.
 		foreach ($running in @(Get-Process -Name 'Namzu', 'Namzu-app' -ErrorAction SilentlyContinue)) { Stop-Tree $running.Id }
+		$previousPointer = Join-Path $previousInstallDir 'current.json'
+		if (Test-Path -LiteralPath $previousPointer) {
+			$previousVersion = [string](Get-Content -Raw -LiteralPath $previousPointer | ConvertFrom-Json).current
+			Log ('the earlier install is a versioned layout on {0}' -f $previousVersion)
+		}
 	}
 
 	# --- a. install -----------------------------------------------------------------------------
@@ -355,6 +365,20 @@ try {
 		if ($installDir -ne $previousInstallDir) { throw ('the upgrade installed to {0}, not over {1}' -f $installDir, $previousInstallDir) }
 		$receipt.upgradedFrom = Split-Path -Leaf $PreviousInstaller
 		Log 'the upgrade kept the one uninstall entry and the install folder'
+		if ($previousVersion -and [version]$previousVersion -lt [version]$pointer.current) {
+			# The same state the app's own update leaves: the version that ran stays as the previous one.
+			if ([string]$pointer.previous -ne $previousVersion) { throw ('after the upgrade current.json names "{0}" as the previous version, expected {1}' -f $pointer.previous, $previousVersion) }
+			if ($pointer.state -ne 'trial') { throw ('after the upgrade current.json is in state {0}, expected trial' -f $pointer.state) }
+			$previousAppDir = Join-Path $installDir ('app-' + $previousVersion)
+			foreach ($need in @((Join-Path $previousAppDir 'Namzu-app.exe'), (Join-Path $previousAppDir '.ready'), (Join-Path $previousAppDir 'resources\app.asar'))) {
+				if (-not (Test-Path -LiteralPath $need)) { throw ('the upgrade removed the previous version: {0} is missing' -f $need) }
+			}
+			$keptVersion = $previousVersion
+			Log ('the upgrade kept {0} beside {1}' -f $previousVersion, $pointer.current)
+		} elseif ($previousVersion) {
+			Write-Host ('::notice::the earlier install is {0} and this one is {1}: not newer, so there is no previous version to check' -f $previousVersion, $pointer.current)
+			Log ('no previous version to check: {0} is not older than {1}' -f $previousVersion, $pointer.current)
+		}
 	}
 	Log ('installed to {0}' -f $installDir)
 
@@ -645,6 +669,34 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', 
 	$late = @($events | Where-Object { $ShutdownFailureEvents -contains $_.Name })
 	if ($late.Count -gt 0) { [void]$failures.Add('the app logged ' + (($late | ForEach-Object { $_.Name + ' ' + $_.Reason + ' ' + $_.Code }) -join '; ') + ' while stopping') }
 	$receipt.events = @($events | ForEach-Object { $_.Name })
+
+	# --- going back to the previous version -------------------------------------------------------
+	# A new version that ends in its first minute is given up on by the launcher. Say that of the one
+	# just installed (a trial that began now, and no app running) and see the launcher start the one
+	# that was kept.
+	if ($keptVersion) {
+		$pointer = Get-Content -Raw -LiteralPath $pointerFile | ConvertFrom-Json
+		$trial = [ordered]@{ current = $pointer.current; previous = $keptVersion; state = 'trial'; trialSince = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+		[IO.File]::WriteAllText($pointerFile, (ConvertTo-Json -InputObject $trial -Compress), (New-Object Text.UTF8Encoding($false)))
+		$oldExe = Join-Path $installDir ('app-' + $keptVersion + '\Namzu-app.exe')
+		[void](Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru)
+		$app = $null
+		$until = [DateTime]::UtcNow.AddSeconds(60)
+		while ([DateTime]::UtcNow -lt $until -and -not $app) {
+			$mains = @(Get-CimInstance Win32_Process -Filter "Name = 'Namzu-app.exe'" -ErrorAction SilentlyContinue |
+				Where-Object { $_.ExecutablePath -eq $oldExe -and $_.CommandLine -and $_.CommandLine -notmatch '--type=' })
+			if ($mains.Count -gt 0) { $app = Get-Process -Id $mains[0].ProcessId -ErrorAction SilentlyContinue }
+			if (-not $app) { Start-Sleep -Milliseconds 200 }
+		}
+		if (-not $app) { throw ('the launcher did not go back to ' + $keptVersion) }
+		$back = Get-Content -Raw -LiteralPath $pointerFile | ConvertFrom-Json
+		if ($back.current -ne $keptVersion) { throw ('the launcher started {0} but current.json names {1}' -f $keptVersion, $back.current) }
+		$receipt.wentBackTo = $keptVersion
+		Log ('the launcher went back to {0}' -f $keptVersion)
+		$tree = Get-ProcessTree $app.Id
+		Stop-Tree $app.Id
+		foreach ($leftover in $tree) { if (Get-Process -Id $leftover -ErrorAction SilentlyContinue) { Stop-Tree $leftover } }
+	}
 } catch {
 	[void]$failures.Add($_.Exception.Message)
 	Log ('FAILED: ' + $_.Exception.Message)

@@ -34,6 +34,8 @@ const CHORD_ACTIONS = new Set([
 	'pane:files',
 	'pane:focus',
 	'pane:close',
+	'pane:widen',
+	'pane:narrow',
 ])
 const CHORD_ONLY = new Set(['chat:sendNow', 'chat:killAgents'])
 

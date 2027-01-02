@@ -1,4 +1,10 @@
-import type { ConversationView, DesktopBoot, ProjectView } from '../shared/protocol.js'
+import type { ProjectIcon } from '../shared/project-settings-protocol.js'
+import type {
+	ConversationUnreadView,
+	ConversationView,
+	DesktopBoot,
+	ProjectView,
+} from '../shared/protocol.js'
 import type { SidebarArrangement } from '../shared/sidebar-arrangement.js'
 import type { SidebarFilter, SidebarSectionId, SidebarView } from '../shared/sidebar-sections.js'
 import type { SidebarSnapshot } from '../shared/sidebar-snapshot.js'
@@ -21,6 +27,10 @@ export function adoptBoot(value: DesktopBoot | undefined): void {
 		sidebarFilter: value.sidebarFilter,
 		sidebarView: value.sidebarView,
 		sidebarArrangement: value.sidebarArrangement,
+		projectPins: value.projectPins,
+		archivedProjects: value.archivedProjects,
+		projectIcons: value.projectIcons,
+		unread: value.unread,
 	}
 }
 export function launchSeed(): DesktopBoot | undefined {
@@ -45,6 +55,10 @@ export interface SidebarSeed {
 	sidebarFilter?: SidebarFilter
 	sidebarView?: SidebarView
 	sidebarArrangement?: SidebarArrangement
+	projectPins?: readonly string[]
+	archivedProjects?: readonly string[]
+	projectIcons?: Readonly<Record<string, ProjectIcon>>
+	unread?: ConversationUnreadView
 }
 let sidebar: SidebarSeed | undefined
 export function sidebarSeed(): SidebarSeed | undefined {

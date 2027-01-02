@@ -3,7 +3,12 @@ import {
 	withStreamedMessageIdentity,
 } from '../../../manager/session/streamed-message-identity.js'
 import type { MessageId } from '../../../types/ids/index.js'
-import { type AssistantMessage, createAssistantMessage } from '../../../types/message/index.js'
+import {
+	type AssistantMessage,
+	type AssistantMessageSource,
+	type ProviderRoute,
+	createAssistantMessage,
+} from '../../../types/message/index.js'
 import type { ChatCompletionResponse } from '../../../types/provider/index.js'
 import type { ToolCallOutcome, ToolExecutor } from '../executor.js'
 import { STOPPED_BEFORE_START } from '../unanswered.js'
@@ -68,7 +73,14 @@ const NO_USAGE: ChatCompletionResponse['usage'] = {
  */
 export async function keepStartedCalls(
 	ctx: IterationContext,
-	reply: { readonly messageId?: MessageId | undefined; readonly model: string },
+	reply: {
+		readonly messageId?: MessageId | undefined
+		readonly model: string
+		/** What the reply records about thinking refused on the way to it. */
+		readonly record?: (
+			route: ProviderRoute,
+		) => Pick<AssistantMessageSource, 'droppedEarlierThinking'>
+	},
 ): Promise<KeptStarts | undefined> {
 	const executor = ctx.toolExecutor as Partial<
 		Pick<ToolExecutor, 'endStreamingStarts' | 'unansweredStarts' | 'settleStarts'>
@@ -95,6 +107,7 @@ export async function keepStartedCalls(
 	const member = ctx.servingMember?.() ?? { index: 0, providerId: ctx.provider.id }
 	const { content, textParts, reasoning, replayState } = started.reply
 	const model = member.model ?? reply.model
+	const route = { providerId: member.providerId, model, chainIndex: member.index }
 	const message = createAssistantMessage(
 		content || null,
 		started.calls,
@@ -102,9 +115,8 @@ export async function keepStartedCalls(
 		undefined,
 		{
 			type: 'model',
-			providerId: member.providerId,
-			model,
-			chainIndex: member.index,
+			...route,
+			...reply.record?.(route),
 			...(replayState !== undefined ? { replayState } : {}),
 		},
 		textParts,

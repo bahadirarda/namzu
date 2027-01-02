@@ -2,8 +2,10 @@
  * The side pane end to end: a rendered `<App>` on the full-screen view, given the reports and the
  * keys the launcher feeds it. A file named in a reply opens beside it while the reply goes on, the
  * message box keeps its draft and takes what is typed, and Esc closes the pane and nothing else.
+ * `/diff` shows the changes of the working folder in the same place, read again as the reply edits.
  */
 
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -30,6 +32,8 @@ const PREFS: Preferences = { version: 3, providers: [{ id: 'openai' }], subagent
 /** What the reply says next; it goes on until `end`. */
 let say: (text: string) => void = () => undefined
 let end: () => void = () => undefined
+/** A step of the reply ends, as the session tells it. */
+let step: (toolName: string) => void = () => undefined
 let ask: () => void = () => undefined
 let stopped = false
 let sent: string[] = []
@@ -118,6 +122,18 @@ vi.mock('../agent.js', async (importOriginal) => {
 				}
 				say = (text) => push({ kind: 'delta', text } as AgentEvent)
 				ask = () => push('ask')
+				let calls = 0
+				step = (toolName) => {
+					const toolUseId = `step-${++calls}`
+					push({ kind: 'tool-start', toolUseId, toolName, summary: toolName } as AgentEvent)
+					push({
+						kind: 'tool-end',
+						toolUseId,
+						toolName,
+						isError: false,
+						summary: 'Done.',
+					} as AgentEvent)
+				}
 				end = () => push(null)
 				yield {
 					kind: 'delta',
@@ -567,4 +583,218 @@ it('leaves the default screen as it was: the keys are letters in the box', async
 	await m.press('t')
 	await m.has('❯ t')
 	expect(text(m.screen)).not.toContain('enter open')
+})
+
+const LEFT = '\u001b[D'
+const RIGHT = '\u001b[C'
+
+/** The folder as a repository with all of it committed, so a test starts with nothing changed. */
+function commitAll(folder = cwd): void {
+	const git = (...args: string[]) =>
+		execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+			cwd: folder,
+			stdio: 'ignore',
+		})
+	git('init', '-q')
+	git('add', '.')
+	git('commit', '-qm', 'first')
+}
+const edited = (row: number, words: string) =>
+	writeFileSync(
+		join(cwd, 'src/long.txt'),
+		Array.from({ length: 100 }, (_, i) => (i + 1 === row ? words : `row number ${i + 1}`)).join(
+			'\n',
+		),
+	)
+const type = async (m: Awaited<ReturnType<typeof mount>>, line: string) => {
+	await m.press(line)
+	await m.press('\r')
+}
+
+it('shows the changes beside a running reply and reads them again after each step', async () => {
+	commitAll()
+	const m = await mount(140)
+	await type(m, '/diff')
+	await m.has('Uncommitted', 'Last reply', 'Working tree clean', 'esc close')
+	edited(60, 'the first edit')
+	step('edit')
+	await m.has('src/long.txt +1 −1', 'the first edit', 'The fix is in')
+	writeFileSync(join(cwd, 'src/new.txt'), 'made by a command\n')
+	step('bash')
+	await m.has('2 files changed', 'src/new.txt +1', 'the first edit')
+	// As a reply ends the folder is read once more: an agent beside it may have written.
+	writeFileSync(join(cwd, 'src/last.txt'), 'the last of it\n')
+	end()
+	await m.has('3 files changed')
+	// A command of the person's own is read too, and typing goes to the box as ever.
+	await m.press('!')
+	await type(m, 'git checkout -q src/long.txt')
+	await m.has('2 files changed')
+	expect(text(m.screen)).not.toContain('esc close')
+	// Asked for again, it goes.
+	await type(m, '/diff')
+	await m.lacks('2 files changed', 'Uncommitted')
+	expect(sent).toHaveLength(1)
+})
+
+it('goes to the file whose row is clicked, and back to the list with Home', async () => {
+	commitAll()
+	edited(60, 'changed here')
+	for (let i = 0; i < 6; i++)
+		writeFileSync(join(cwd, `src/a${i}.txt`), `${`line of ${i}\n`.repeat(12)}`)
+	const m = await mount(140)
+	await type(m, '/diff')
+	await m.has('7 files changed', 'src/a4.txt +12')
+	await m.lacks('line of 4')
+	await m.click('src/a4.txt')
+	await m.has('line of 4')
+	await m.lacks('7 files changed')
+	// Read again, the reader stays at the file they went to.
+	writeFileSync(join(cwd, 'src/a0.txt'), 'line of 0, again\n')
+	step('write')
+	writeFileSync(join(cwd, 'src/a4.txt'), 'line of 4, again\n')
+	step('write')
+	await m.has('line of 4, again')
+	expect(text(m.screen)).not.toContain('files changed')
+	await m.press('\u001b[H')
+	await m.has('7 files changed', 'src/a4.txt +1')
+})
+
+it('goes between the folder and the last reply with the arrows and a click, the draft untouched', async () => {
+	commitAll()
+	edited(3, 'changed here')
+	const m = await mount(140)
+	await type(m, '/diff')
+	await m.has('changed here')
+	await m.press(RIGHT)
+	await m.has('are not being saved')
+	// The tab beside it is the way to the folder: the command would close the pane.
+	expect(text(m.screen)).not.toContain('/diff shows')
+	await m.press(LEFT)
+	await m.has('changed here')
+	await m.click('Last reply')
+	await m.has('are not being saved')
+	// The command that names the last reply shows it, and does not close what is shown.
+	await type(m, '/diff turn')
+	await m.has('are not being saved', 'esc close')
+})
+
+it('reads the changes again when an agent finishes a step, the reply long ended', async () => {
+	commitAll()
+	const m = await mount(140)
+	end()
+	await m.lacks('esc to interrupt')
+	const agent = (status: 'working' | 'completed') =>
+		showAgents([
+			{
+				viewId: 'child',
+				agentId: 'general-purpose',
+				description: 'Writes the parser',
+				prompt: 'p',
+				batchId: 'batch-1',
+				workflowId: 'turn-1',
+				workflowGroupId: 'group-1',
+				phaseId: 'phase-1',
+				workflow: 'Delegated work',
+				phase: 'Work',
+				phaseSequence: 0,
+				status: 'working',
+				startedAt: Date.now(),
+				toolCalls: 1,
+				transcript: [{ id: 'step', kind: 'tool', text: 'write', status }],
+			},
+		])
+	agent('working')
+	await m.has('Writes the parser')
+	await type(m, '/diff')
+	await m.has('Working tree clean')
+	writeFileSync(join(cwd, 'src/by-agent.txt'), 'made by an agent\n')
+	agent('completed')
+	await m.has('made by an agent')
+})
+
+it('has a tab for each repository of the folder, the changed one first shown', async () => {
+	for (const name of ['app', 'web']) {
+		mkdirSync(join(cwd, name))
+		writeFileSync(join(cwd, name, 'kept.txt'), 'kept\n')
+		commitAll(join(cwd, name))
+	}
+	writeFileSync(join(cwd, 'web/kept.txt'), 'changed in web\n')
+	const m = await mount(140)
+	await type(m, '/diff')
+	await m.has(' app  web  Last reply', 'changed in web')
+	await m.press(LEFT)
+	await m.has('Working tree clean')
+	writeFileSync(join(cwd, 'app/kept.txt'), 'changed in app\n')
+	step('bash')
+	await m.has('changed in app')
+})
+
+it('says in the pane that the folder has no repository', async () => {
+	const m = await mount(140)
+	await type(m, '/diff')
+	await m.has('Cannot read a diff here', 'The fix is in')
+})
+
+it('names a file the rules refuse, and shows none of its lines', async () => {
+	commitAll()
+	writeFileSync(join(cwd, 'secret.env'), 'TOKEN=other\n')
+	writeFileSync(join(cwd, 'new.env'), 'TOKEN=new\n')
+	const { rules } = compilePermissions({ read: { '*.env': 'deny' } }, undefined, { cwd })
+	const m = await mount(140, { ctx: { rules } })
+	await type(m, '/diff')
+	await m.has('secret.env', 'new.env', 'A permission rule keeps this')
+	expect(text(m.screen)).not.toContain('TOKEN')
+})
+
+it('moves the edge with two keys, the message box or the pane having the keyboard', async () => {
+	commitAll()
+	edited(3, 'changed here')
+	const m = await mount(140)
+	await type(m, '/diff')
+	await m.has('changed here')
+	const edge = () =>
+		m.screen
+			.viewport()
+			.find((row) => row.includes('Uncommitted'))
+			?.indexOf('Uncommitted') ?? -1
+	const start = edge()
+	await m.press(CTRL_X)
+	await m.press(LEFT)
+	await until(m.screen, () => edge() === start - 10)
+	// It was the pane's edge that moved, and not its tab.
+	expect(text(m.screen)).toContain('changed here')
+	await m.press('ab')
+	await m.press(CTRL_X)
+	await m.press(RIGHT)
+	await until(m.screen, () => edge() === start)
+	await m.has('❯ ab')
+	// No narrower than it can be read, and the conversation keeps its own room.
+	for (let i = 0; i < 8; i++) {
+		await m.press(CTRL_X)
+		await m.press(RIGHT)
+	}
+	expect(edge()).toBe(start + 10)
+	for (let i = 0; i < 8; i++) {
+		await m.press(CTRL_X)
+		await m.press(LEFT)
+	}
+	expect(edge()).toBe(start - 29)
+})
+
+it('keeps the screen of its own on a narrow terminal and on the default screen', async () => {
+	commitAll()
+	edited(3, 'changed here')
+	const narrow = await mount(80)
+	await type(narrow, '/diff')
+	await narrow.has('n/p file', 'changed here')
+	await narrow.press('q')
+	await narrow.lacks('n/p file')
+	// Said in the conversation, where there is no tab to go to.
+	await type(narrow, '/diff turn')
+	await narrow.has('cannot be shown. /diff')
+	await narrow.screen.unmount()
+	const inline = await mount(140, { fullscreen: false })
+	await type(inline, '/diff')
+	await inline.has('n/p file', 'changed here')
 })

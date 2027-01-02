@@ -155,6 +155,8 @@ const NEWER_ACTIONS: readonly string[] = [
 	'pane:files',
 	'pane:focus',
 	'pane:close',
+	'pane:widen',
+	'pane:narrow',
 ]
 
 function overlaps(a: KeyContext, b: KeyContext): boolean {

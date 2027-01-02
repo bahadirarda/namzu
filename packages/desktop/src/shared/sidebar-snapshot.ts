@@ -13,6 +13,8 @@ export interface SidebarSnapshot {
 	conversations: SidebarConversationRow[]
 	/** Projects whose conversations were open in the list. */
 	expandedProjects: string[]
+	/** Projects with older conversations than the ones listed, which have a row that shows more. */
+	olderProjects?: string[]
 	/** Archived conversations, so the Recents section and its menu are there on the first frame. */
 	archivedCount?: number
 }
@@ -37,7 +39,7 @@ export type SidebarConversationRow = Pick<
 >
 
 export const SIDEBAR_SNAPSHOT_PALS = 50
-/** Enough for every list the sidebar shows; the live read brings the rest. */
+/** Enough for every list the sidebar shows; the live read brings the rest. Pinned rows come first. */
 export const SIDEBAR_SNAPSHOT_CONVERSATIONS = 240
 export const SIDEBAR_SNAPSHOT_PER_PROJECT = 12
 const EXPANDED_LIMIT = 100
@@ -111,13 +113,14 @@ export function readSidebarSnapshot(value: unknown): SidebarSnapshot | undefined
 	const pals = list('pals')
 		.slice(0, SIDEBAR_SNAPSHOT_PALS)
 		.flatMap((item) => palRow(item) ?? [])
-	const expandedProjects = [
+	const projectIds = (key: string): string[] => [
 		...new Set(
-			list('expandedProjects')
+			list(key)
 				.slice(0, EXPANDED_LIMIT)
 				.flatMap((item) => text(item) ?? []),
 		),
 	]
+	const olderProjects = projectIds('olderProjects')
 	const archivedCount =
 		typeof input.archivedCount === 'number' &&
 		Number.isSafeInteger(input.archivedCount) &&
@@ -128,7 +131,8 @@ export function readSidebarSnapshot(value: unknown): SidebarSnapshot | undefined
 		v: 1,
 		pals,
 		conversations,
-		expandedProjects,
+		expandedProjects: projectIds('expandedProjects'),
+		...(olderProjects.length > 0 ? { olderProjects } : {}),
 		...(archivedCount !== undefined ? { archivedCount } : {}),
 	}
 }

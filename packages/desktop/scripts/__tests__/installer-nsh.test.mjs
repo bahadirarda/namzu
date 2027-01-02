@@ -4,7 +4,13 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { PINNED_APP_BUILDER_LIB, patchTemplate, patchedMarker } from '../patch-installer-template.mjs'
+import {
+	PINNED_APP_BUILDER_LIB,
+	patchSection,
+	patchTemplate,
+	patchedMarker,
+	sectionMarker,
+} from '../patch-installer-template.mjs'
 
 // A guard against edits, not a proof of behaviour: the move-aside, verify and delete steps of the
 // installer include must keep their order. The behaviour is checked on Windows by
@@ -162,6 +168,31 @@ test('the uninstaller removes what an update leaves beside the install folder', 
 		assert.ok(un.includes(`$INSTDIR${suffix}`), `customUnInstall must remove ${suffix}`)
 })
 
+test('a newer version is installed beside a layout install, whose own uninstaller is not run', () => {
+	const decide = fn('NamzuDecideBeside')
+	assert.match(decide, /VersionCompare\} "\$\{VERSION\}" "\$namzuCurrent"/)
+	assert.match(decide, /\$\{If\} \$0 != 1/)
+	assert.match(fn('NamzuMoveAside'), /Call NamzuDecideBeside/)
+	const remove = macro('customRemoveOldCopy')
+	assert.match(remove, /\$\{If\} \$namzuBeside != "1"\s+!insertmacro uninstallOldVersion SHELL_CONTEXT/)
+	assert.match(macro('customInstallStagedApp'), /Call NamzuPlaceBeside\s+Goto namzuStagedDone/)
+})
+
+test('an install beside switches current.json only after the new copy is verified', () => {
+	const place = fn('NamzuPlaceBeside')
+	// The new copy is checked where it was unpacked before anything goes into the install folder.
+	assert.ok(place.indexOf('Call NamzuVerifyRoot') < place.indexOf('Rename "$namzuSide\\app-${VERSION}"'))
+	assert.doesNotMatch(place, /FileOpen|WriteReg|DeleteReg|Rename[^\n]*current\.json/)
+	assert.match(place, /MoveFileExW/)
+	const install = macro('customInstall')
+	assert.ok(install.indexOf('Call NamzuVerify') < install.indexOf('Call NamzuSwitchCurrent'))
+	const pointer = fn('NamzuSwitchCurrent')
+	assert.match(pointer, /"previous":"\$namzuCurrent","state":"trial"/)
+	// The running version's folder is never removed or renamed by these steps.
+	for (const name of ['NamzuPlaceBeside', 'NamzuSwitchCurrent', 'NamzuGiveUpBeside'])
+		assert.doesNotMatch(fn(name), /(RMDir|Rename)[^\n]*app-\$namzuCurrent/)
+})
+
 test('the template patch applies to the pinned template, once, and refuses a template that moved', () => {
 	// Resolved the way the build resolves it, wherever pnpm keeps its store.
 	const builderEntry = createRequire(new URL('../../package.json', import.meta.url)).resolve('electron-builder')
@@ -184,6 +215,13 @@ test('the template patch applies to the pinned template, once, and refuses a tem
 	assert.throws(() => patchTemplate('!macro extractEmbeddedAppPackage\n!macroend\n'), /anchor/)
 	// The hooks the patch calls exist in the include, and the jump target is the label the patch writes.
 	assert.match(macro('customInstallStagedApp'), new RegExp(`Goto ${patchedMarker}`))
+
+	const section = readFileSync(join(lib, 'templates', 'nsis', 'installSection.nsh'), 'utf8')
+	const hooked = patchSection(section)
+	assert.ok(hooked.changed || section.includes(sectionMarker))
+	assert.match(hooked.text, /!ifmacrodef customRemoveOldCopy\s+!insertmacro customRemoveOldCopy\s+!else/)
+	assert.equal(patchSection(hooked.text).changed, false)
+	assert.throws(() => patchSection('!include installer.nsh\n'), /anchor/)
 })
 
 test('the installer jobs patch the template after installing electron-builder', () => {

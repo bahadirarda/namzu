@@ -265,14 +265,15 @@
 	}
 }
 
-.sidebar-project-group > .sidebar-project-panel {
+/* A panel nobody opened by hand (`instant`) does not travel. */
+.sidebar-project-group > .sidebar-project-panel:not(.transition-none) {
 	opacity: 1;
 	transition-property: height, opacity;
 	transition-duration: 200ms, 140ms;
 	transition-timing-function: ease, ease;
 }
 
-.sidebar-project-panel[data-starting-style],
+.sidebar-project-panel[data-starting-style]:not(.transition-none),
 .sidebar-project-panel[data-ending-style]:not([data-open]) {
 	opacity: 0;
 }

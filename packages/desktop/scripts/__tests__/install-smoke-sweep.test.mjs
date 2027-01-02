@@ -48,6 +48,16 @@ test('the manual-installer-over-stuck scenario is accepted by the script and run
 	)
 })
 
+test('the manual-installer-over scenario is accepted by the script and run by the workflow', () => {
+	const set = /\[ValidateSet\(([^)]*)\)\]\[string\]\$Scenario/.exec(smoke)?.[1] ?? ''
+	assert.match(set, /'manual-installer-over'/)
+	assert.match(smoke, /\$Scenario -eq 'manual-installer-over'\)/)
+	assert.match(
+		read('../../../../.github/workflows/desktop-install-smoke.yml'),
+		/^\s+- manual-installer-over$/m,
+	)
+})
+
 test('the update smoke keeps the launcher log and the blocked note with its results', () => {
 	const copy = smoke.slice(smoke.indexOf('finally {'))
 	assert.match(copy, /logs\\launcher\.ndjson/)

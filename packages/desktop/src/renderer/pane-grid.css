@@ -167,6 +167,9 @@
 	width: calc(100% - var(--pane-reserved, 0px));
 	transition: width var(--dur-base) var(--ease-out);
 }
+.workspace[data-panes-still] > :is(.connection-error, .welcome, .chat-stage) {
+	transition: none;
+}
 .workspace[data-pane-mode="overlay"] > :is(.connection-error, .welcome, .chat-stage),
 .workspace[data-pane-mode="maximised"] > :is(.connection-error, .welcome, .chat-stage) {
 	visibility: hidden;

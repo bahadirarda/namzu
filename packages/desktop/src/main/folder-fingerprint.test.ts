@@ -1,10 +1,30 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import {
+	lstat,
+	mkdir,
+	mkdtemp,
+	open,
+	readFile,
+	rm,
+	symlink,
+	truncate,
+	utimes,
+	writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fingerprintChanges, folderFingerprint, partLabel } from './folder-fingerprint.js'
 import { CONFIG_SECTIONS } from './folder-settings.js'
+import { TrustedFolderStore, createFolderTrustGuard } from './trusted-folders.js'
+
+// The real file system, with a note of which files were opened for their contents.
+vi.mock('node:fs', async (original) => {
+	const real = await original<typeof import('node:fs')>()
+	return { ...real, createReadStream: vi.fn(real.createReadStream) }
+})
+const opened = () => vi.mocked(createReadStream).mock.calls.map(([path]) => String(path))
 
 const roots: string[] = []
 afterEach(async () => {
@@ -165,6 +185,112 @@ describe('folderFingerprint', () => {
 			'namzu.config.json added',
 		])
 	})
+})
+
+const MB = 1024 * 1024
+
+/** A file of `size` zero bytes that takes no disk: only what is read of it costs anything. */
+async function blank(path: string, size: number): Promise<void> {
+	await writeFile(path, '')
+	await truncate(path, size)
+}
+
+/**
+ * Writes into `path` without changing its size and puts its modification time back. The write is
+ * repeated until the file system's own change time has moved, which a coarse clock may not do at once.
+ */
+async function editInPlace(path: string): Promise<void> {
+	const before = await lstat(path)
+	do {
+		const file = await open(path, 'r+')
+		await file.write('zzzz', 100)
+		await file.close()
+		await utimes(path, before.atime, before.mtime)
+	} while ((await lstat(path)).ctimeMs === before.ctimeMs)
+}
+
+async function skill(path: string, name: string): Promise<string> {
+	const where = join(path, '.namzu', 'skills', name)
+	await mkdir(where, { recursive: true })
+	await writeFile(join(where, 'SKILL.md'), `---\nname: ${name}\n---\nDo it.`)
+	return where
+}
+
+describe('a folder too big to read in full', () => {
+	const guarded = async () =>
+		createFolderTrustGuard({
+			store: new TrustedFolderStore(join(await folder(), 'trusted.json')),
+			enabled: () => true,
+		})
+
+	it('is asked about once, and again only after a change to the big file', async () => {
+		const path = await folder()
+		const big = join(await skill(path, 's'), 'data.bin')
+		await blank(big, 65 * MB)
+		const guard = await guarded()
+		await guard.record(path)
+		expect(await guard.check(path)).toEqual([])
+		expect(await guard.check(path)).toEqual([])
+		// Same size and same modification time: the change is still seen.
+		await editInPlace(big)
+		expect(await guard.check(path)).toEqual(['skill s changed'])
+	})
+
+	it('reads no more than its limit, and what instructs or runs by itself in full', async () => {
+		const path = await folder()
+		const first = await skill(path, 'a')
+		for (const name of ['one.bin', 'two.bin', 'three.bin']) await blank(join(first, name), 30 * MB)
+		const last = await skill(path, 'z')
+		await mkdir(join(path, '.namzu', 'agents'), { recursive: true })
+		await writeFile(join(path, '.namzu', 'agents', 'helper.md'), 'Help.')
+		await blank(join(last, 'more.bin'), 30 * MB)
+		vi.mocked(createReadStream).mockClear()
+		const before = await folderFingerprint(path)
+		const read = opened()
+		expect(read.filter((file) => file.endsWith('.bin'))).toHaveLength(2)
+		expect(read).toContain(join(last, 'SKILL.md'))
+		expect(read).toContain(join(path, '.namzu', 'agents', 'helper.md'))
+		expect(await folderFingerprint(path)).toEqual(before)
+		// Instructions written after the limit is spent are compared by what they say.
+		await writeFile(join(last, 'SKILL.md'), '---\nname: z\n---\nDo another thing.')
+		expect(fingerprintChanges(before, await folderFingerprint(path))).toEqual(['skill z changed'])
+	})
+
+	it('reads no more than its limit of commands either, and sees a change to one past it', async () => {
+		const path = await folder()
+		await mkdir(join(path, '.namzu'), { recursive: true })
+		// A link takes a command folder to any place, as large as it likes.
+		const elsewhere = await folder()
+		for (let index = 10; index < 50; index++) await blank(join(elsewhere, `c${index}`), 4 * MB)
+		await symlink(elsewhere, join(path, '.namzu', 'commands'), 'junction')
+		vi.mocked(createReadStream).mockClear()
+		const before = await folderFingerprint(path)
+		expect(opened()).toHaveLength(16)
+		expect(await folderFingerprint(path)).toEqual(before)
+		await editInPlace(join(elsewhere, 'c49'))
+		expect(fingerprintChanges(before, await folderFingerprint(path))).toHaveLength(1)
+	})
+
+	it('compares a folder with very many files, and sees a change to one of the last', async () => {
+		const path = await folder()
+		const where = await skill(path, 'many')
+		for (let group = 0; group < 21; group++) {
+			const directory = join(where, `group-${String(group).padStart(2, '0')}`)
+			await mkdir(directory)
+			await Promise.all(
+				Array.from({ length: 1000 }, (_, index) => writeFile(join(directory, `f${index}`), '')),
+			)
+		}
+		vi.mocked(createReadStream).mockClear()
+		const before = await folderFingerprint(path)
+		expect(opened().length).toBeLessThanOrEqual(4001)
+		expect((await folderFingerprint(path)).digest).toBe(before.digest)
+		await writeFile(join(where, 'group-20', 'f7'), 'new')
+		expect(fingerprintChanges(before, await folderFingerprint(path))).toEqual([
+			'skill many changed',
+		])
+		// Twenty-one thousand real files are written and listed three times.
+	}, 60_000)
 })
 
 describe('the section list', () => {
