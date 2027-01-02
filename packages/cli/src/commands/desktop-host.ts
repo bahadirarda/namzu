@@ -848,7 +848,7 @@ export function createDesktopHostExtensions(
 			}
 		})
 	const DIFFERENT_IDENTITY_MESSAGE = 'This conversation was saved by a different Namzu identity.'
-	const { withReadScope, ownedSessionIn, shownConversation, storedLimits, history } =
+	const { withReadScope, ownedSessionIn, shownConversation, storedLimits, history, recent } =
 		createConversationHistory({
 			cwd,
 			publishedSessionCwd,
@@ -2146,6 +2146,28 @@ export function createDesktopHostExtensions(
 				failed,
 			}
 		},
+		/**
+		 * A saved chat of another folder, as `namzu/conversations/history` tells it in that folder, for
+		 * an application that shows it while the folder's own engine is not up. Trust, ownership and the
+		 * settings looked at are that folder's. With `recent`, as `namzu/conversations/recent` tells it.
+		 */
+		'namzu/folders/history': async (params: Record<string, unknown>) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => !['folder', 'sessionId', 'recent'].includes(key)) ||
+				(params.recent !== undefined && typeof params.recent !== 'boolean')
+			)
+				throw new Error('Invalid conversation history request.')
+			const directory = canonicalProjectPath(text(params, 'folder', 8_192))
+			if (palAtWorkspace(directory))
+				throw new Error('Trust this folder before opening its conversations.')
+			const reader = createConversationHistory({ cwd: directory })
+			return (params.recent ? reader.recent : reader.history)({
+				sessionId: session(params),
+			})
+		},
 		'namzu/folders/markdown': async (params: Record<string, unknown>) => {
 			if (
 				!params ||
@@ -2346,6 +2368,8 @@ export function createDesktopHostExtensions(
 			})
 		},
 		'namzu/conversations/history': history,
+		/** The newest turns of a long one, sooner than the whole of it. */
+		'namzu/conversations/recent': recent,
 		/** One message in full: a page sends only the start of a very long one. */
 		'namzu/conversations/message': async (params: Record<string, unknown>) =>
 			withReadScope(async (state) => {

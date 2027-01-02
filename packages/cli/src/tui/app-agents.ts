@@ -53,6 +53,16 @@ const TEAM_ROW_FOLD_MS = 250
  */
 const RECEIPT_SETTLE_MS = 250
 
+/** How many of their steps these agents have finished: those begun, less those still going on. */
+export function finishedSteps(agents: readonly SubagentActivity[]): number {
+	let steps = 0
+	for (const { toolCalls = 0, transcript } of agents) {
+		steps += toolCalls
+		for (const row of transcript) if (row.kind === 'tool' && row.status === 'working') steps -= 1
+	}
+	return steps
+}
+
 /** What App hands over, by the names it has there. */
 type ReplaceSubagentsScope = Pick<
 	AppScope,

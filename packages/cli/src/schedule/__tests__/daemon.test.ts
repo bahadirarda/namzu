@@ -6,7 +6,8 @@
  * standby and takeover, and draining for an upgrade.
  */
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { DiskSessionLeaseStore, NOOP_LOGGER } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildJob, confirmJob } from '../build.js'
@@ -18,12 +19,13 @@ import {
 	type FireSpawnRequest,
 	ScheduleDaemon,
 	type SpawnedRun,
+	lookAtFolderProcess,
 	requestStop,
 } from '../daemon/daemon.js'
 import { writeRunResult } from '../fire/result.js'
 import { isClaimed } from '../store/claims.js'
 import { foldHistory, readHistory } from '../store/history.js'
-import { createJob, deleteJob, readJob } from '../store/jobs.js'
+import { createJob, deleteJob, readJob, updateJob } from '../store/jobs.js'
 import { readState } from '../store/state.js'
 import type { ScheduleRunResult, ScheduleRunStatus } from '../types.js'
 import { type Sandbox, confirmedJob, jobRequest, recordingContext, sandbox } from './fixtures.js'
@@ -747,4 +749,156 @@ describe('schedule service stop', () => {
 			requestStop(sb.paths, false)
 		}
 	})
+})
+
+describe('a folder that does not answer', () => {
+	const LIMIT = 3_000
+	const made = () => new Date(clock - 60_000)
+	const due = () => {
+		clock = Date.parse('2026-09-23T03:00:02Z')
+	}
+	beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }))
+	afterEach(() => vi.useRealTimers())
+
+	function folder(name: string): string {
+		const path = join(sb.osHome, name)
+		mkdirSync(path)
+		return path
+	}
+
+	/** A look at each folder in `slow` that the test ends itself; every other folder answers at once. */
+	function looksAt(...slow: string[]) {
+		const out = new Map<string, (opened: boolean) => void>()
+		const made: string[] = []
+		let noted = () => {}
+		return {
+			made,
+			/** Once this many have been made. */
+			until: async (count: number) => {
+				while (made.length < count)
+					await new Promise<void>((resolve) => {
+						noted = resolve
+					})
+			},
+			answer: (path: string, opened = true) => out.get(path)?.(opened),
+			lookAtFolder: (path: string) => {
+				if (!slow.includes(path)) return Promise.resolve(true)
+				made.push(path)
+				const look = new Promise<boolean>((resolve) => out.set(path, resolve))
+				noted()
+				return look
+			},
+		}
+	}
+
+	it('holds no run of another job, is looked at once, and gets its run when it answers', async () => {
+		const first = confirmedJob(sb, { name: 'first', folder: folder('stuck') }, made())
+		const other = confirmedJob(sb, { name: 'other' }, made())
+		const looks = looksAt(first.folder.canonical)
+		const d = daemon({ maxConcurrentRuns: 1, lookAtFolder: looks.lookAtFolder })
+		await d.claimOwnership()
+		await d.tick()
+		due()
+		const ticking = d.tick()
+		await looks.until(1)
+		await vi.advanceTimersByTimeAsync(LIMIT)
+		await ticking
+		await settle(d)
+		expect(spawned.map((run) => run.job.id)).toEqual([other.id])
+		expect(readState(sb.paths, first.id).queued).toBeDefined()
+		// The first look is still out: the next tick neither waits for it nor makes another.
+		clock += 30_000
+		await d.tick()
+		expect(looks.made).toHaveLength(1)
+		expect(spawned).toHaveLength(1)
+		// An answer that came late is one: a folder this slow would be late for every look.
+		looks.answer(first.folder.canonical)
+		clock += 30_000
+		await d.tick()
+		await settle(d)
+		expect(looks.made).toHaveLength(1)
+		expect(spawned.map((run) => run.job.id)).toEqual([other.id, first.id])
+		const runs = foldHistory(readHistory(sb.paths, first.id)).filter((r) => r.kind === 'run')
+		expect(runs[0]).toMatchObject({ status: 'completed', delayReason: 'folder-busy' })
+	})
+
+	it('is looked at again after a look that failed late', async () => {
+		const job = confirmedJob(sb, { folder: folder('stuck') }, made())
+		const looks = looksAt(job.folder.canonical)
+		const d = daemon({ lookAtFolder: looks.lookAtFolder })
+		await d.claimOwnership()
+		due()
+		const ticking = d.tick()
+		await looks.until(1)
+		await vi.advanceTimersByTimeAsync(LIMIT)
+		await ticking
+		looks.answer(job.folder.canonical, false)
+		clock += 30_000
+		const again = d.tick()
+		await looks.until(2)
+		expect(spawned).toHaveLength(0)
+		looks.answer(job.folder.canonical)
+		await again
+		await settle(d)
+		expect(spawned).toHaveLength(1)
+	})
+
+	it('costs the other jobs one limit, however many there are', async () => {
+		const stuck = ['a', 'b', 'c', 'd', 'e'].map((name) =>
+			confirmedJob(sb, { name, folder: folder(name) }, made()),
+		)
+		const other = confirmedJob(sb, { name: 'other' }, made())
+		const looks = looksAt(...stuck.map((job) => job.folder.canonical))
+		const d = daemon({ lookAtFolder: looks.lookAtFolder })
+		await d.claimOwnership()
+		due()
+		const ticking = d.tick()
+		await looks.until(stuck.length)
+		await vi.advanceTimersByTimeAsync(LIMIT)
+		await ticking
+		await settle(d)
+		expect(spawned.map((run) => run.job.id)).toEqual([other.id])
+	})
+
+	it('starts nothing for a job paused while its folder was waited for', async () => {
+		const job = confirmedJob(sb, { folder: folder('slow') }, made())
+		const looks = looksAt(job.folder.canonical)
+		const d = daemon({ lookAtFolder: looks.lookAtFolder })
+		await d.claimOwnership()
+		due()
+		const ticking = d.tick()
+		await looks.until(1)
+		updateJob(sb.paths, job.id, job.revision, (now) => ({ ...now, state: 'paused' }))
+		looks.answer(job.folder.canonical)
+		await ticking
+		await settle(d)
+		expect(spawned).toHaveLength(0)
+	})
+
+	it('is not read by the scheduler for a run asked for by hand', async () => {
+		const job = confirmedJob(sb, { folder: folder('stuck') }, made())
+		writeFileSync(
+			join(job.folder.canonical, 'namzu.config.json'),
+			JSON.stringify({ hooks: { pre_tool_use: [{ command: 'true' }] } }),
+		)
+		const looks = looksAt(job.folder.canonical)
+		const d = daemon({ lookAtFolder: looks.lookAtFolder })
+		await d.claimOwnership()
+		// A folder that answers is read, and its changed settings refuse the run at once.
+		const read = d.requestRunNow(job.id)
+		await looks.until(1)
+		looks.answer(job.folder.canonical)
+		expect(await read).toMatchObject({ ok: false })
+		const asked = d.requestRunNow(job.id)
+		await vi.advanceTimersByTimeAsync(LIMIT)
+		// The run itself meets the change.
+		expect(await asked).toMatchObject({ ok: true })
+		expect(readState(sb.paths, job.id).queuedNext).toMatchObject({ trigger: 'manual' })
+	})
+})
+
+it('looks at a folder in a process of its own, and says whether it could be opened', async () => {
+	const look = lookAtFolderProcess({ node: process.execPath, env: process.env })
+	expect(await look(sb.osHome)).toBe(true)
+	expect(await look(join(sb.osHome, 'not there'))).toBe(false)
 })

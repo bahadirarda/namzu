@@ -28,6 +28,7 @@ import { CLI_VERSION } from '../../version.js'
 import {
 	ScheduleDaemon,
 	installedFingerprint,
+	lookAtFolderProcess,
 	requestStop,
 	spawnFireProcess,
 	stopRequestPath,
@@ -628,6 +629,7 @@ export async function daemonCommand(ctx: CommandContext, argv: readonly string[]
 		notifications: config.schedule?.notifications ?? true,
 		notificationBackend: `${backend.kind}: ${backend.detail}`,
 		spawnFire: spawnFireProcess({ node: process.execPath, bin, paths, env: process.env }),
+		lookAtFolder: lookAtFolderProcess({ node: process.execPath, env: process.env }),
 		notify: async (notice) => {
 			const result = await sendDesktopNotification(backend, notice)
 			if (result.kind !== 'sent') {

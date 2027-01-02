@@ -11,6 +11,7 @@ import { open, realpath } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 
 import { isInFolder } from '../mention-file.js'
+import { REFUSED_NOTICE } from '../workspace-diff.js'
 
 /** The most of a file that is shown: a larger one is not read at all. */
 export const MAX_BYTES = 1024 * 1024
@@ -26,7 +27,7 @@ export interface PaneFileAccess {
 }
 
 const problem = (text: string): PaneFile => ({ problem: text })
-const REFUSED = problem('A permission rule keeps this session from reading it.')
+const REFUSED = problem(REFUSED_NOTICE)
 const NO_TEXT = problem('It has no text to show here.')
 const TOO_LARGE = problem('It is too large to show here.')
 

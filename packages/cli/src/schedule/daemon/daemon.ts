@@ -179,6 +179,12 @@ const SCRIPT_EXIT_MARGIN_MS = 60_000
 const CLAIM_RETENTION_EXTRA_MS = 24 * 60 * 60 * 1000
 const HOUSEKEEPING_MS = 24 * 60 * 60 * 1000
 const GAP_MS = 60_000
+/** How long a folder may take to answer before its job's run is left for a later tick. */
+const FOLDER_ANSWER_MS = 3_000
+/** How many folders are waited for side by side. */
+const FOLDERS_AT_ONCE = 8
+/** How long an answer that came after that limit still stands for the folder's next look. */
+const LATE_ANSWER_MS = 5 * 60_000
 
 export interface SpawnedRun {
 	/** Resolves with the exit code (or null when a signal ended it). */
@@ -227,6 +233,11 @@ export interface DaemonOptions {
 	readonly desktop?: boolean
 	/** Start a fire child. */
 	readonly spawnFire: (request: FireSpawnRequest) => SpawnedRun
+	/**
+	 * Opens a job's folder before a run is started in it, and says whether that worked. One that
+	 * does not answer never settles. Absent, runs are started without a look.
+	 */
+	readonly lookAtFolder?: (folder: string) => Promise<boolean>
 	/**
 	 * False for a caller that starts no runs (a foreground `run-now` settling state): waiting runs
 	 * are then left to a scheduler. Default true.
@@ -342,6 +353,10 @@ export class ScheduleDaemon {
 	#lastHousekeeping = 0
 	/** Why a queued run is waiting, for its run record once it starts. */
 	readonly #delayReasons = new Map<string, ScheduleDelayReason>()
+	/** Folders a look is still out for: one look each, however many ticks pass. */
+	readonly #unanswered = new Set<string>()
+	/** When a folder answered that had not within the limit: a slow one would never do so in time. */
+	readonly #answeredLate = new Map<string, number>()
 	#finalizing: Promise<void>[] = []
 	/** Keep exit finalization behind a tick that still holds an older state snapshot. */
 	#stateTail: Promise<void> = Promise.resolve()
@@ -684,7 +699,10 @@ export class ScheduleDaemon {
 			if (!startableByHand(job) || !confirmationHolds(job))
 				return refuse(`${job.name} is awaiting confirmation`)
 			if (pastEndDate(job, new Date(this.#now()))) return refuse(`${job.name} is past its end date`)
-			if (settingsChanges(job).length > 0) return refuse(settingsRefusal(job))
+			// What the folder holds is read by this process. One that does not answer is not waited for:
+			// the run looks at the same things when it starts.
+			if ((await this.#folderAnswers(job.folder.canonical)) && settingsChanges(job).length > 0)
+				return refuse(settingsRefusal(job))
 			if (this.#lease && !(await this.#stillOwner()))
 				return refuse('Another scheduler has just taken over. Try again in a moment.')
 			const state = readState(paths, job.id)
@@ -1707,7 +1725,11 @@ export class ScheduleDaemon {
 		const busyLane =
 			writes &&
 			[...this.#running.values()].some((t) => t.writes && t.folder === job.folder.canonical)
-		if (this.#running.size >= this.#o.maxConcurrentRuns || busyLane) {
+		if (
+			this.#running.size >= this.#o.maxConcurrentRuns ||
+			busyLane ||
+			!(await this.#folderAnswers(job.folder.canonical))
+		) {
 			writeState(paths, current)
 			return current
 		}
@@ -2307,14 +2329,30 @@ export class ScheduleDaemon {
 	/** Start queued runs, oldest first, within the cap and the folder lanes. */
 	async #dispatch(now: number): Promise<void> {
 		const paths = this.#o.paths
-		const queue: { job: ScheduleJob; queued: ScheduleQueuedOccurrence }[] = []
+		const queue: { job: ScheduleJob; queued: ScheduleQueuedOccurrence; held: boolean }[] = []
 		for (const job of listJobs(paths).jobs) {
 			const state = readState(paths, job.id)
 			const queued = state.queued ?? (state.activeRun ? undefined : state.queuedNext)
-			if (queued) queue.push({ job, queued })
+			const held = Boolean(state.activeRun || state.deliveryPending?.length)
+			if (queued) queue.push({ job, queued, held })
 		}
 		queue.sort((a, b) => a.queued.queuedAt.localeCompare(b.queued.queuedAt))
-		for (const { job, queued } of queue) {
+		const answers = new Map<string, boolean>()
+		for (const [at, { job, queued, held }] of queue.entries()) {
+			// Waited for before anything about the job is read, so that what changes meanwhile counts,
+			// and with the next few, so that several that do not answer cost one limit.
+			if (
+				!held &&
+				this.#running.size < this.#o.maxConcurrentRuns &&
+				!answers.has(job.folder.canonical)
+			) {
+				const near = queue.slice(at, at + FOLDERS_AT_ONCE).filter((other) => !other.held)
+				await Promise.all(
+					[...new Set(near.map((other) => other.job.folder.canonical))]
+						.filter((folder) => !answers.has(folder))
+						.map(async (folder) => answers.set(folder, await this.#folderAnswers(folder))),
+				)
+			}
 			if (!(await this.#stillOwner())) {
 				this.#o.log.warn('scheduler fenced out; not dispatching', {
 					'namzu.schedule.epoch': this.#o.epoch,
@@ -2386,6 +2424,11 @@ export class ScheduleDaemon {
 				[...this.#running.values()].some((t) => t.writes && t.folder === latest.folder.canonical)
 			if (this.#running.size >= this.#o.maxConcurrentRuns || busyLane) {
 				this.#delayReasons.set(job.id, busyLane ? 'folder-busy' : 'concurrency-cap')
+				continue
+			}
+			// One not looked at, as after an edit just now, is looked at by the next tick.
+			if (!answers.get(latest.folder.canonical)) {
+				this.#delayReasons.set(job.id, 'folder-busy')
 				continue
 			}
 			const source = continuedConversation(latest)
@@ -2499,6 +2542,38 @@ export class ScheduleDaemon {
 				'namzu.schedule.trigger': trigger,
 			})
 		}
+	}
+
+	/**
+	 * Whether the folder answers; a look that fails in time is an answer, and the run says why it
+	 * cannot go on there. A run is started inside its folder, so on a drive that has stopped
+	 * answering the start itself would hold this process, and with it every other job.
+	 */
+	async #folderAnswers(folder: string): Promise<boolean> {
+		if (!this.#o.lookAtFolder) return true
+		if (this.#now() - (this.#answeredLate.get(folder) ?? Number.NEGATIVE_INFINITY) < LATE_ANSWER_MS)
+			return true
+		if (this.#unanswered.has(folder)) return false
+		const look = this.#o.lookAtFolder(folder).catch(() => false)
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const late = new Promise<false>((resolve) => {
+			timer = setTimeout(() => resolve(false), FOLDER_ANSWER_MS)
+		})
+		const answered = await Promise.race([look.then(() => true), late])
+		clearTimeout(timer)
+		if (!answered) {
+			this.#unanswered.add(folder)
+			void look.then((opened) => {
+				this.#unanswered.delete(folder)
+				if (!opened) return
+				this.#answeredLate.set(folder, this.#now())
+				this.wake()
+			})
+			this.#o.log.warn('a scheduled task folder did not answer; its run waits', {
+				'namzu.schedule.path': folder,
+			})
+		}
+		return answered
 	}
 
 	/** Hold a child this daemon started, and record how its run ended when it exits. */
@@ -2711,6 +2786,33 @@ export function requestStop(paths: SchedulePaths, stop: boolean): void {
 			at: new Date().toISOString(),
 		})
 	else rmSync(stopRequestPath(paths), { force: true })
+}
+
+/** Opens a folder and reads one name: what a run does first. */
+const LOOK =
+	"const d = require('node:fs').opendirSync(process.argv[1]); d.readSync(); d.closeSync()"
+
+/**
+ * {@link DaemonOptions.lookAtFolder} in a process of its own. A folder on a drive that stopped
+ * answering can hold a look for ever: made here, each would keep one of this process's four file
+ * threads, which four such folders use up, and would keep the process from ending.
+ */
+export function lookAtFolderProcess(options: {
+	readonly node: string
+	readonly env: NodeJS.ProcessEnv
+}): (folder: string) => Promise<boolean> {
+	return (folder) =>
+		new Promise((resolve) => {
+			const child = spawn(options.node, ['-e', LOOK, folder], {
+				env: options.env,
+				stdio: 'ignore',
+				detached: process.platform !== 'win32',
+				windowsHide: true,
+			})
+			child.once('exit', (code) => resolve(code === 0))
+			child.once('error', () => resolve(false))
+			child.unref()
+		})
 }
 
 /** Spawn `node <bin> schedule __fire …` with its output going to a log file, not a pipe. */

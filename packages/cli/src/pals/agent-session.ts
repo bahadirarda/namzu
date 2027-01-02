@@ -30,7 +30,6 @@ import {
 	buildTaskTools,
 	computerUseUnavailableReason,
 	createBrowserTools,
-	createComputerUseTool,
 	createPalReferenceImageTool,
 	createToolPresenter,
 	createViewImageTool,
@@ -390,6 +389,7 @@ export async function createPalAgentSession(
 					return guest
 				},
 			}
+			const { createComputerUseTool } = await import('../integrations/computer-use/tool.js')
 			const allTools = getBuiltinTools()
 			const computerTool = createComputerUseTool(computer, {
 				screenshotLimits: screenshotLimitsForModel(model),

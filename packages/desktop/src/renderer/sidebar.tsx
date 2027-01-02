@@ -81,6 +81,7 @@ import { type SidebarSelection, filterSidebarRows, selectSidebarRow } from './si
 import { SidebarGroupSortMenu, type SidebarShow } from './sidebar-group-sort.js'
 import { createSidebarListMotion } from './sidebar-motion.js'
 import { SidebarOwnSections, sectionDropOut } from './sidebar-own-sections.js'
+import { pressedRow } from './sidebar-press.js'
 import { ProjectRowWithCard } from './sidebar-project-hover-card.js'
 import { type ReorderRow, useReorder } from './sidebar-reorder.js'
 import {
@@ -170,6 +171,7 @@ export function Sidebar({
 	newActive,
 	onProject,
 	onConversation,
+	onPress,
 	onOpenElsewhere,
 	rowActions,
 	onRemoveProject,
@@ -282,6 +284,8 @@ export function Sidebar({
 	/** How Recents and Projects are grouped and ordered; absent keeps the defaults and hides those rows. */
 	view?: SidebarView
 	onViewChange?: (view: SidebarView) => void
+	/** A press began on a row that opens a conversation, or on a project for its chat. */
+	onPress?: (projectId: string, conversationId?: string) => void
 	onBatch?: (action: ConversationBatchAction, rows: ConversationView[]) => Promise<void>
 	/** Opens the project picker for the selected rows; resolves true once they moved, so the selection clears. */
 	onMove?: (rows: ConversationView[]) => Promise<boolean>
@@ -871,6 +875,10 @@ export function Sidebar({
 				aria-hidden={away}
 				aria-label="Projects and conversations"
 				data-selecting={selection.ids.size > 0 || undefined}
+				onPointerDownCapture={(event) => {
+					const pressed = onPress && selection.ids.size === 0 && pressedRow(event, conversations)
+					if (pressed) onPress(pressed.projectId, pressed.id)
+				}}
 				onClickCapture={(event) => {
 					if (!(event.target instanceof Element)) return
 					// A click in a name being typed is the field's: Shift there selects text.

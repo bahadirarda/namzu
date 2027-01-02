@@ -300,6 +300,55 @@ describe('a step started while the reply arrives', () => {
 		expect(answers(turn.messages)[0]?.content).toContain('wrote one')
 	})
 
+	it('keeps its own thinking when the thinking before it was refused on the way to it', async () => {
+		const work = counter()
+		const signatures = (params: ChatCompletionParams | undefined) =>
+			params?.messages.flatMap((m) =>
+				m.role === 'assistant' ? (m.reasoning ?? []).map((block) => block.signature) : [],
+			)
+		const inner = new HeldProvider(
+			[{ ...reply('one'), finishReason: 'content_filter' }, reply('two'), { text: 'done' }],
+			async () => {
+				await work.entered('one')
+			},
+		)
+		const accepted = inner.requests
+		const provider: LLMProvider = {
+			id: inner.id,
+			name: inner.name,
+			async *chatStream(params) {
+				if (signatures(params)?.includes('old'))
+					throw new ProviderRequestError({
+						kind: 'bad_request',
+						providerId: inner.id,
+						status: 400,
+						detail:
+							'messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.',
+					})
+				const signature = `new${accepted.length + 1}`
+				const block = { index: 0, type: 'thinking' as const, text: 'so', signature, done: true }
+				yield { id: 'r', delta: { reasoning: block } }
+				yield* inner.chatStream(params)
+			},
+		}
+
+		const { turn } = await run(provider, work.tool, {
+			messages: [
+				{ role: 'user', content: 'go' },
+				{
+					role: 'assistant',
+					content: 'gone',
+					reasoning: [{ type: 'thinking', text: 'then', signature: 'old' }],
+				},
+				{ role: 'user', content: 'go on' },
+			],
+		})
+
+		expect(work.ran).toEqual(['one', 'two'])
+		eachCallAnsweredOnce(turn.messages)
+		expect(accepted.map(signatures)).toEqual([[], ['new1'], ['new1', 'new2']])
+	})
+
 	it('is not made again when the connection drops before the reply ends', async () => {
 		const work = counter()
 		// A model that is not shown what was done asks for it again.

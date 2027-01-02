@@ -1116,6 +1116,10 @@ const KEPT_SENT_MESSAGES = 8
 /** Loaded histories kept for conversations nobody has on screen, and for how long one is kept. */
 const KEPT_LOADED_CONVERSATIONS = 10
 const IDLE_RELEASE_MS = 3 * 60 * 60 * 1000
+/** How long what was read at a press is kept for the opening that follows it. */
+const READ_AHEAD_MS = 1_000
+/** How long another engine may take to tell a saved chat before the chat's own engine is asked. */
+const FOLDER_HISTORY_MS = 5_000
 interface Conversation extends ConversationRecord {
 	/**
 	 * Words handed over whose write to the waiting list has not succeeded yet, and the files sent
@@ -1715,6 +1719,15 @@ interface SavedHistory {
 	work?: HistoryWorkSnapshot
 	usage?: unknown
 	worktree?: unknown
+}
+/** One read of a conversation's log: its newest turns, where they are told first, and all of it. */
+interface LogRead {
+	client: RuntimeClient
+	runtimeId: string
+	/** By another engine than the conversation's own, which may not be able to tell it. */
+	borrowed: boolean
+	recent: Promise<unknown>
+	whole: Promise<unknown>
 }
 /** The saved conversation in place of what stood in `thread`. */
 const restoredThread = (thread: ThreadState, history: SavedHistory): ThreadState => ({
@@ -6733,11 +6746,17 @@ export class Operator {
 			if (path && !this.options.environment?.paused(projectId)) this.firstReads.name(path, tab)
 		}
 	}
-	/** What the start of this conversation's engine tells of it, once it has; null where it does not. */
+	/**
+	 * What may be drawn of a conversation before it is opened: its newest turns while its log is read,
+	 * or what the start of its engine tells of it, once it has. Null where nothing is told.
+	 */
 	async firstTold(
 		projectId: string,
 		sessionId: string,
 	): Promise<Awaited<ReturnType<Operator['openConversation']>> | null> {
+		this.readAhead(projectId, sessionId)
+		const read = this.logReadOf(sessionId)
+		if (read) return this.recentTold(read, projectId, sessionId)
 		const told = await this.firstReads.read(sessionId)
 		return told && this.conversations.get(sessionId)?.view.projectId === projectId ? told : null
 	}
@@ -13146,16 +13165,22 @@ export class Operator {
 			this.assertConversationAvailable(sessionId)
 			let view = listed ?? matched
 			if (!view) throw new ExpectedHostAnswer('This conversation is no longer in this project.')
-			const history = (await project.client.request('namzu/conversations/history', {
-				sessionId,
-				...(!listed ? { archived: false } : {}),
-			})) as {
+			const history = (await (listed
+				? this.historyOf(project, sessionId)
+				: project.client.request('namzu/conversations/history', {
+						sessionId,
+						archived: false,
+					}))) as {
 				messages: ChatMessage[]
 				partial: boolean
 				start?: number
 				work?: HistoryWorkSnapshot
 				usage?: unknown
-				conversation?: { title?: unknown; updatedAt?: unknown; harness?: unknown }
+				conversation?: {
+					title?: unknown
+					updatedAt?: unknown
+					harness?: unknown
+				}
 				worktree?: unknown
 			}
 			assertCurrent()
@@ -13199,9 +13224,9 @@ export class Operator {
 			this.conversations.set(sessionId, record)
 			this.persistDesktop()
 			if (!listed || found) this.emit({ kind: 'conversation-updated', sessionId, view })
-			this.trackBackgroundWork(sessionId)
+			this.onceUp(project.client, () => this.trackBackgroundWork(sessionId))
 			// The words are not kept back for what can be undone: it arrives as an event of its own.
-			void this.refreshUndoQuietly(record)
+			this.onceUp(project.client, () => void this.refreshUndoQuietly(record))
 			return {
 				...history,
 				messages: record.projection.messages,
@@ -13223,7 +13248,7 @@ export class Operator {
 		}
 		this.assertConversationAvailable(sessionId)
 		this.attachmentPreviews.touch(sessionId)
-		this.trackBackgroundWork(sessionId)
+		this.onceUp(existing.client, () => this.trackBackgroundWork(sessionId))
 		// An unsent tab already owns its local draft and projection. Display it
 		// immediately; readiness and metadata restore the exact engine/model
 		// against its replacement runtime before admitting actions.
@@ -13402,6 +13427,166 @@ export class Operator {
 		this.attachmentPreviews.forget(session.view.id)
 		this.publish({ kind: 'conversation-released', sessionId: session.view.id })
 	}
+	/** Now, or once an engine that sleeps is up; never where it does not come up. */
+	private onceUp(client: RuntimeClient, work: () => void): void {
+		if (client.isSleeping?.() !== true) {
+			work()
+			return
+		}
+		void client.ready().then(
+			() => {
+				if (!this.closing) work()
+			},
+			() => undefined,
+		)
+	}
+	/** The reads of a conversation's log that go on, and the one made ahead of its opening. */
+	private readonly logReads = new Map<string, LogRead>()
+	private aheadRead:
+		| { read: LogRead; revision: number; drop: ReturnType<typeof setTimeout> }
+		| undefined
+	/**
+	 * What the log of a project's conversation says, its newest turns first where the log is long.
+	 * While the project's engine sleeps, one that is up reads it, by the same rules and under that
+	 * folder's own trust: an engine that sleeps has nothing going on that its log does not hold.
+	 */
+	private readLog(project: Project, runtimeId: string): LogRead {
+		const { client, view } = project
+		const sleeping = client.isSleeping?.() === true
+		const reader = sleeping && !view.palId && view.trusted ? this.historyReader() : undefined
+		let recent: Promise<unknown>
+		let whole: Promise<unknown>
+		if (reader) {
+			// Settings that are not those the person trusted are for the own engine's start to find out.
+			const changed = this.settingsChangedSinceTrust(view.path)
+			const ask = async (newest: boolean) => {
+				if ((await changed).length > 0) throw new Error('The settings of the folder changed.')
+				return reader.request(
+					'namzu/folders/history',
+					{
+						folder: view.path,
+						sessionId: runtimeId,
+						...(newest ? { recent: true } : {}),
+					},
+					FOLDER_HISTORY_MS,
+				)
+			}
+			recent = ask(true).catch(() => undefined)
+			whole = recent.then(() => ask(false))
+		} else {
+			recent =
+				!sleeping && !view.palId && client.supportsRecentHistory?.()
+					? client
+							.request('namzu/conversations/recent', { sessionId: runtimeId })
+							.catch(() => undefined)
+					: Promise.resolve(undefined)
+			whole = recent.then(() => this.ownHistory(client, runtimeId))
+		}
+		// Read ahead, it may never be asked for.
+		whole.catch(() => undefined)
+		return { client, runtimeId, borrowed: Boolean(reader), recent, whole }
+	}
+	private ownHistory(client: RuntimeClient, runtimeId: string): Promise<unknown> {
+		return client.request('namzu/conversations/history', { sessionId: runtimeId })
+	}
+	/** What `readLog` tells of it in the end; `session` is the conversation here, once there is one. */
+	private async historyOf(
+		project: Project,
+		sessionId: string,
+		session?: Conversation,
+	): Promise<unknown> {
+		const runtimeId = session?.runtimeSessionId ?? sessionId
+		const ahead = this.aheadRead
+		const taken =
+			ahead?.read.client === project.client &&
+			ahead.read.runtimeId === runtimeId &&
+			ahead.revision === (session?.executionRevision ?? 0) &&
+			!session?.running
+		if (taken) this.dropReadAhead()
+		const read = taken ? ahead.read : this.readLog(project, runtimeId)
+		this.logReads.set(sessionId, read)
+		// Everything else the conversation is opened with needs its own engine, which starts now.
+		if (read.borrowed) void project.client.ready().catch(() => undefined)
+		try {
+			return await read.whole.catch((error) => {
+				if (!read.borrowed) throw error
+				// Its own engine reads what the other could not, and says why it cannot be read.
+				return this.ownHistory(project.client, runtimeId)
+			})
+		} finally {
+			if (this.logReads.get(sessionId) === read) this.logReads.delete(sessionId)
+		}
+	}
+	private dropReadAhead(): void {
+		clearTimeout(this.aheadRead?.drop)
+		this.aheadRead = undefined
+	}
+	/**
+	 * The person pressed down on a conversation, or on a project for its chat: its log is read while
+	 * the press ends and the window gets there. Only what is not held here is read, and it is let go
+	 * of when nothing opens it: an engine that sleeps is not started for a press that may be a drag.
+	 */
+	readAhead(projectId: unknown, conversationId?: unknown): void {
+		const project = this.projects.get(String(projectId))
+		if (this.closing || project?.view.status !== 'ready' || !project.view.trusted) return
+		if (project.view.palId || this.removingProjects.has(project.view.id)) return
+		const session =
+			conversationId === undefined
+				? [...this.conversations.values()].find(
+						({ view }) => view.projectId === project.view.id && view.overview === true,
+					)
+				: this.conversations.get(String(conversationId))
+		const id = session?.view.id ?? String(conversationId)
+		if (
+			session
+				? session.view.projectId !== project.view.id ||
+					!session.needsHistory ||
+					session.running ||
+					session.historyRead
+				: !project.conversationCatalogue?.has(id)
+		)
+			return
+		const runtimeId = session?.runtimeSessionId ?? id
+		if (this.logReadOf(id)?.client === project.client) return
+		if (project.client.isSleeping?.() && !this.historyReader()) return
+		this.dropReadAhead()
+		const drop = setTimeout(() => this.dropReadAhead(), READ_AHEAD_MS)
+		drop.unref?.()
+		this.aheadRead = {
+			read: this.readLog(project, runtimeId),
+			revision: session?.executionRevision ?? 0,
+			drop,
+		}
+	}
+	/** The read of this conversation's log that goes on, its opening's own or the one made ahead. */
+	private logReadOf(sessionId: string): LogRead | undefined {
+		const ahead = this.aheadRead?.read
+		const runtimeId = this.conversations.get(sessionId)?.runtimeSessionId ?? sessionId
+		return this.logReads.get(sessionId) ?? (ahead?.runtimeId === runtimeId ? ahead : undefined)
+	}
+	/** The newest turns of a conversation being read, as soon as they are there, for the window to draw. */
+	private async recentTold(read: LogRead, projectId: string, sessionId: string) {
+		const recent = (await read.recent) as SavedHistory | null | undefined
+		const session = this.conversations.get(sessionId)
+		if (this.closing || !Array.isArray(recent?.messages) || session?.running) return null
+		if (this.projects.get(projectId)?.view.trusted !== true) return null
+		if (session && (session.view.projectId !== projectId || !session.needsHistory)) return null
+		const thread = restoredThread(session?.projection ?? emptyThread(), {
+			...recent,
+			partial: false,
+		})
+		return { messages: thread.messages, partial: false, thread }
+	}
+	/** An engine that is up and tells the chats of any folder, one with nothing to answer first. */
+	private historyReader(): RuntimeClient | undefined {
+		const up = [
+			...[...this.projects.values()].flatMap(({ view, client }) =>
+				view.status === 'ready' ? [client] : [],
+			),
+			...(this.registryClient ? [this.registryClient] : []),
+		].filter((client) => client.isSleeping?.() === false && client.supportsFolderHistory?.())
+		return up.find((client) => client.pendingCount() === 0) ?? up[0]
+	}
 	/**
 	 * Durable display does not require a provider context. Share the exact owned read with admission.
 	 * `starting`: the reply about to be drawn on this history is what asks for it.
@@ -13425,9 +13610,7 @@ export class Operator {
 		const promise = (async () => {
 			let history: SavedHistory
 			try {
-				history = (await client.request('namzu/conversations/history', {
-					sessionId: runtimeId,
-				})) as typeof history
+				history = (await this.historyOf(project, session.view.id, session)) as typeof history
 			} catch (error) {
 				// A first turn cut off before the engine wrote anything leaves no log to read. What the
 				// app already shows stays, and the conversation continues in a fresh engine session. A
@@ -13467,7 +13650,7 @@ export class Operator {
 			session.projection = restoredThread(session.projection, history)
 			session.needsHistory = false
 			// The words are not kept back for what can be undone: it arrives as an event of its own.
-			void this.refreshUndoQuietly(session)
+			this.onceUp(client, () => void this.refreshUndoQuietly(session))
 		})()
 		const reading = {
 			client,

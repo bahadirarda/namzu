@@ -1,6 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
+import { rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { desktopFailure } from './diagnostics.js'
-import { RESTORE_CONCURRENCY, onScreenFirst, restoreProjects } from './restore-projects.js'
+import {
+	RESTORE_CONCURRENCY,
+	lookForGone,
+	onScreenFirst,
+	restoreProjects,
+} from './restore-projects.js'
+import { tmpRoot } from './test-temp-root.js'
 
 function gates(paths: string[]) {
 	const log: string[] = []
@@ -13,6 +21,30 @@ function gates(paths: string[]) {
 	return { log, release, open, paths }
 }
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+describe('lookForGone', () => {
+	const folders = () => {
+		const there = tmpRoot('namzu-look-')
+		onTestFinished(() => rmSync(there, { recursive: true, force: true }))
+		writeFileSync(join(there, 'file'), '')
+		return { there, gone: join(there, 'gone'), behindFile: join(there, 'file', 'gone') }
+	}
+	it('names the folders that are gone and no other', async () => {
+		const { there, gone, behindFile } = folders()
+		const named: string[] = []
+		await lookForGone(
+			[gone, there, behindFile],
+			(path) => named.push(path),
+			() => false,
+		)
+		expect(named).toEqual([gone, behindFile])
+	})
+	it('says nothing once the app is quitting', async () => {
+		const named = vi.fn()
+		await lookForGone([folders().gone], named, () => true)
+		expect(named).not.toHaveBeenCalled()
+	})
+})
 
 describe('restoreProjects', () => {
 	it('starts up to three at once, in order, and the next as one finishes', async () => {

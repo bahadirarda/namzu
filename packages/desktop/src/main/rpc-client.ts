@@ -500,6 +500,16 @@ export class RuntimeClient extends EventEmitter {
 	supportsFolderDates(): boolean {
 		return this.folderDates
 	}
+	private folderHistory = false
+	/** The engine tells a saved chat of a folder it was not started in. */
+	supportsFolderHistory(): boolean {
+		return this.folderHistory
+	}
+	private recentHistory = false
+	/** The engine tells the newest turns of a long conversation before the whole of it. */
+	supportsRecentHistory(): boolean {
+		return this.recentHistory
+	}
 	private conversationSearch = false
 	supportsConversationSearch(): boolean {
 		return this.conversationSearch
@@ -985,6 +995,8 @@ export class RuntimeClient extends EventEmitter {
 		this.conversationSearch = offers('conversationSearch')
 		this.savedFolders = offers('savedFolders')
 		this.folderDates = offers('folderDates')
+		this.folderHistory = offers('folderHistory')
+		this.recentHistory = offers('recentHistory')
 		this.libraryFiles = offers('libraryFiles')
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')

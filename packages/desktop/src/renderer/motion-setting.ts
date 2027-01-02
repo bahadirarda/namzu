@@ -52,3 +52,10 @@ export function reducedMotion(view: MotionView | null | undefined): ReducedMotio
 export function announceMotionChange(view: { dispatchEvent(event: Event): boolean }): void {
 	view.dispatchEvent(new Event(MOTION_EVENT))
 }
+
+/**
+ * Whether the person has pressed or typed anything in this window yet. Until then nothing that moves was
+ * asked for: what arrives while the app starts takes its place without travelling there.
+ */
+export const personActed = (): boolean =>
+	typeof navigator === 'undefined' || navigator.userActivation?.hasBeenActive !== false

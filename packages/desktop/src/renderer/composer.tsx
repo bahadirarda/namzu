@@ -610,7 +610,7 @@ export function Composer({
 	onAddFiles: (files: File[], waited?: boolean) => void
 	/** Files were dropped that the box holds for now. */
 	onFilesWaiting?: () => void
-	/** This conversation was made from the home's box, which was on screen until now. */
+	/** This conversation took over the home's box, which was on screen until now. */
 	madeHere?: boolean
 	onRemoveAttachment: (id: string) => void
 	settings: DesktopSendOptions

@@ -281,6 +281,36 @@ flow("a message sent while a project that just connected still makes its convers
 	await expect(w.page.getByText("Second answer.", { exact: true })).toBeVisible();
 }, { home: true, connecting: true });
 
+flow("a project that just connected stays in front while its tab is still on its way there", async (w) => {
+	await pressName(w);
+	await expect(w.page.getByText("Opening…", { exact: true })).toBeVisible({ timeout: T });
+	const tabs = await holdTabs(w);
+	// Slowed, the window is more often between two drawings when the host's answer comes.
+	const pace = await w.page.context().newCDPSession(w.page);
+	await pace.send("Emulation.setCPUThrottlingRate", { rate: 10 });
+	rmSync(gate(w, "files.connect.hold"));
+	await expect(box(w)).toHaveAttribute("data-draft-owner", /^(?!project:)/, { timeout: T });
+	await pace.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+	const made = await ownerOf(w);
+	// The tab that was in front at the last run is not opened meanwhile, not even behind it.
+	await w.page.evaluate(async () => {
+		for (let turn = 0; turn < 10; turn++) {
+			await window.namzu.projects();
+			await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+		}
+	});
+	const asked = await w.app.evaluate(() => globalThis.__asked);
+	assert.deepEqual(asked.filter((call) => call === "openConversation" || call === "firstRead"), []);
+	await expect(w.page.getByText("Older answer.", { exact: true })).toHaveCount(0);
+	assert.equal(await ownerOf(w), made);
+	await tabs.go();
+	await opened(w);
+	assert.equal(await ownerOf(w), made);
+	await w.page.keyboard.type("first words");
+	await pressEnter(w);
+	await staysInFront(w);
+}, { home: true, connecting: true });
+
 flow("a project just opened in which nothing was begun gives way to the chat it turns out to have", async (w) => {
 	await pressName(w);
 	await opened(w);

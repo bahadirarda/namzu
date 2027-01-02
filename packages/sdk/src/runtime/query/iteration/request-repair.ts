@@ -32,8 +32,10 @@ import { isProviderRejectedImageError } from './provider-rejected-image.js'
  * it refuses a request whose system prompt, tools or earlier messages have
  * changed since. The thinking that request held is left out from then on, the
  * thinking setting stays, and what the model thinks next is sent back as usual.
- * If that is refused the same way, the prefix is moving under every request,
- * and no thinking is sent for the rest of the run.
+ * The first reply after it records that (`droppedEarlierThinking`), so a later
+ * run of the conversation leaves the same thinking out without being refused
+ * first. If the newer thinking is refused the same way, the prefix is moving
+ * under every request, and no thinking is sent for the rest of the run.
  *
  * **Nothing is remembered on a guess.** Every repair is a guess about what the
  * provider objected to. What it teaches (a parameter to leave out, reasoning to
@@ -368,6 +370,13 @@ function thinkingOf(message: Message): string | undefined {
 		.digest('hex')
 }
 
+/** The route that a reply says had refused the thinking before it. */
+function droppedBefore(message: Message): string | undefined {
+	if (message.role !== 'assistant') return undefined
+	const source = (message as AssistantMessage).source
+	return source?.droppedEarlierThinking ? `${source.providerId}|${source.model}` : undefined
+}
+
 /** The request without its reasoning, or without only the thinking that `only` names. */
 function stripReasoning(messages: readonly Message[], only?: ReadonlySet<string>): Message[] {
 	let changed = false
@@ -483,6 +492,8 @@ export interface RepairSession {
 
 export class RequestRepair {
 	private readonly learned: Learned = emptyLearned()
+	/** The routes whose thinking was dropped, until a reply of theirs records it. */
+	private readonly unrecorded = new Set<string>()
 
 	constructor(private readonly hooks: RequestRepairHooks = {}) {}
 
@@ -525,7 +536,7 @@ export class RequestRepair {
 		if (latched) next = withoutParameters(next, latched)
 
 		let messages = next.messages
-		const stale = this.learned.staleReasoning.get(key)
+		const stale = this.staleThinking(key, messages)
 		if (this.learned.reasoningOff.has(key)) messages = stripReasoning(messages)
 		else if (stale) messages = stripReasoning(messages, stale)
 		messages = this.applyMediaMemory(messages)
@@ -534,6 +545,28 @@ export class RequestRepair {
 			messages === next.messages ? next : { ...next, messages },
 			provider.id,
 		)
+	}
+
+	/** The thinking left out for `key`: what this run was refused, and what an earlier reply records. */
+	private staleThinking(
+		key: string,
+		messages: readonly Message[],
+	): ReadonlySet<string> | undefined {
+		const learned = this.learned.staleReasoning.get(key)
+		let since = messages.length - 1
+		while (since >= 0 && droppedBefore(messages[since] as Message) !== key) since--
+		if (since < 0) return learned
+		const stale = new Set(learned)
+		for (const message of messages.slice(0, since)) {
+			const thinking = thinkingOf(message)
+			if (thinking !== undefined) stale.add(thinking)
+		}
+		return stale
+	}
+
+	/** Whether the reply about to be kept is its route's first since thinking was dropped; answered once. */
+	takeDroppedThinking(route: { readonly providerId: string; readonly model: string }): boolean {
+		return this.unrecorded.delete(`${route.providerId}|${route.model}`)
 	}
 
 	private applyMediaMemory(messages: Message[]): Message[] {
@@ -577,6 +610,7 @@ export class RequestRepair {
 		for (const key of pending.reasoningOff) this.learned.reasoningOff.add(key)
 		for (const [key, thinking] of pending.staleReasoning) {
 			this.learned.staleReasoning.set(key, thinking)
+			this.unrecorded.add(key)
 		}
 		for (const fingerprint of pending.rejectedMedia) this.learned.rejectedMedia.add(fingerprint)
 		if (pending.mediaLimit !== undefined) {

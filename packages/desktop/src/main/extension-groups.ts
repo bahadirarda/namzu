@@ -181,6 +181,10 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	conversationSearch: ['namzu/conversations/search'],
 	savedFolders: ['namzu/folders/search', 'namzu/folders/markdown'],
 	folderDates: ['namzu/folders/dates'],
+	/** A saved chat of another folder, for one whose own engine is not up. */
+	folderHistory: ['namzu/folders/history'],
+	/** The newest turns of a long conversation, sooner than the whole of it. */
+	recentHistory: ['namzu/conversations/recent'],
 	/** The files conversations produced, read from their receipts, for the Library page. */
 	libraryFiles: ['namzu/folders/files'],
 	projectUntrust: ['namzu/project/untrust'],

@@ -1,8 +1,10 @@
 import {
+	EDIT_COMPACTION_STRATEGY,
 	type Message,
 	type ReplacedUserMessage,
 	type SessionRecord,
 	blockerOfReplacement,
+	followRewinds,
 	indexOfReplacedMessage,
 } from '@namzu/sdk'
 
@@ -53,13 +55,41 @@ export function rewindRefusal(
 	records: readonly SessionRecord[],
 	at: number,
 ): string | undefined {
-	const id = messages[at]?.id
-	if (
-		id !== undefined &&
-		!records.some((record) => record.type === 'turn_started' && record.userMessageId === id)
-	)
-		return 'That message was added while a reply was running, so the conversation can’t be rewound to it.'
-	if (blockerOfReplacement(messages, records, at, { rewind: true }) === 'shortened')
-		return 'This conversation was shortened after that message, so it can’t be rewound to it.'
-	return undefined
+	return rewindRefusals(messages, records)(at)
+}
+
+/** The same for any of these messages: the log, which may be long, is walked once for all of them. */
+export function rewindRefusals(
+	messages: readonly Message[],
+	records: readonly SessionRecord[],
+): (at: number) => string | undefined {
+	const starters = new Set<string>()
+	const saidAt = new Map<string, number>()
+	let shortenedAt: number | undefined
+	// A shortening made on messages that were then rewound away says nothing of these.
+	const rewound = followRewinds<number | undefined>()
+	for (const record of records) {
+		const returned = rewound(record, () => shortenedAt)
+		if (returned) shortenedAt = returned.restores
+		if (record.type === 'turn_started') {
+			if (record.userMessageId) starters.add(record.userMessageId)
+		} else if (record.type === 'message') {
+			if (!saidAt.has(record.messageId)) saidAt.set(record.messageId, record.seq)
+		} else if (
+			record.type === 'compaction' &&
+			record.strategy !== 'fork' &&
+			record.strategy !== EDIT_COMPACTION_STRATEGY
+		)
+			shortenedAt = record.seq
+	}
+	return (at) => {
+		const id = messages[at]?.id
+		if (id !== undefined && !starters.has(id))
+			return 'That message was added while a reply was running, so the conversation can’t be rewound to it.'
+		// A message with no id of its own was copied here, so any shortening may hold it.
+		const since = id === undefined ? 0 : (saidAt.get(id) ?? 0)
+		if (shortenedAt !== undefined && shortenedAt > since)
+			return 'This conversation was shortened after that message, so it can’t be rewound to it.'
+		return undefined
+	}
 }
